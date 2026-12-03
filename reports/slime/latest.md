@@ -1,20 +1,20 @@
-# slime Weekly Digest - 2026-11-26
+# slime Weekly Digest - 2026-12-03
 
 ## Summary
-No commits landed on `main` in this window. Five new issues were filed. Four are user-reported bugs in training and rollout: removed samples (`remove_sample=True`) distort loss normalization and can abort REINFORCE++, `--num-epoch` trains fewer prompts than its help text describes, and HTTP 4xx responses are retried 60 times. The fifth is an RFC proposing to migrate slime's SGLang patches to upstream SGLang one capability at a time.
+The only merged change this week rebuilds the **ROCm** Docker image on rocm/primus:v26.5 with **SGLang** v0.5.21 and **Megatron**-LM dev for AMD MI300/MI325. Existing ROCm images and workflows need to be rebuilt or migrated. Three new user-reported issues describe possible training-correctness problems: silently wrong **CUDA** cuDNN attention gradients in the nightly image ([#2568](https://github.com/THUDM/slime/issues/2568)), `--output-logit-dtype` being ignored by the Megatron model providers ([#2582](https://github.com/THUDM/slime/issues/2582)), and an on-policy **distillation** slicing bug ([#2587](https://github.com/THUDM/slime/issues/2587)). Maintainers have not confirmed any of them.
 
 Source: [THUDM/slime](https://github.com/THUDM/slime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-11-19T23:05:02Z through 2026-11-26T23:05:02Z. Issue states reflect collection time.
+Window (UTC): 2026-11-26T23:07:23Z through 2026-12-03T23:07:23Z. Issue states reflect collection time.
 
 ## Key Changes
 
-No commits already merged into main have commit timestamps within the last 7 day(s).
-
 ### 🔴 High Priority
 
-None
+- Rebuild the **ROCm** Docker image on rocm/primus:v26.5 with **SGLang** v0.5.21 and **Megatron**-LM dev for MI300/MI325 by *Wang, Jun (AMD)* [e3b669f](https://github.com/THUDM/slime/commit/e3b669fd1919b12e9c30749cbb11becfd6a271ce)
+
+    Replaces the old ROCm 6.3.4 `docker/Dockerfile.rocm` with one that matches the CUDA baseline. It pins **SGLang** v0.5.21 and **Megatron** commit ae76c60e, and uses the sgl-router fork wheel. Torch, triton, aiter, flash-attn and Transformer Engine come from the base image, and sgl-kernel and torch_memory_saver are built for HIP. The English and Chinese AMD tutorials and `scripts/run-qwen3-4B-amd.sh` are updated to match. **ROCm/AMD impact:** MI300/MI325 (gfx942) users get a ROCm 7.15 build path in line with the CUDA stack. The old amd_patch, vLLM and ROCm 6.3.4 setup is dropped, so existing ROCm images and workflows must be rebuilt or migrated.
 
 ### 🟡 Medium Priority
 
@@ -26,27 +26,17 @@ None
 
 ## Newly Submitted Issues
 
-**Training correctness: loss normalization and removed samples (user-reported, not yet confirmed by maintainers)**
-
-- [#2560](https://github.com/THUDM/slime/issues/2560) (open): Reports that rows fully masked by `remove_sample=True` are mishandled in two places. With `--calculate-per-token-loss`, `loss_function` in `slime/backends/megatron_utils/loss.py` adds one token per fully masked row to the denominator, which makes the per-token loss too small. With `--advantage-estimator reinforce_plus_plus`, an assertion in `get_reinforce_plus_plus_returns` (`slime/utils/ppo_utils.py`) stops the training step when a single sample has been removed. The reporter includes a CPU reproduction and a suggested fix.
-- [#2564](https://github.com/THUDM/slime/issues/2564) (open): This is the per-sample-loss version of #2560. Without `--calculate-per-token-loss`, removed samples still count in `step_global_batch_size`. The gradient of the kept samples is therefore scaled down by `kept / total`. In the reporter's example, removing 2 of 4 samples gives a loss of 0.5 instead of 1.0. The reporter says a fix needs a design decision: either count only samples that contribute to the loss, or document the current behavior.
-
-**Rollout data and configuration**
-
-- [#2565](https://github.com/THUDM/slime/issues/2565) (open): Reports that `--num-epoch` computes `num_rollout` as `(dataset_size // rollout_batch_size) * num_epoch`, but the help text says `num_epoch * dataset_size // rollout_batch_size`. Because the data cursor carries over between epochs, the run stops short and the last epoch is only partly trained. In the reporter's example, only 24 of 30 prompt visits are trained. If the dataset is smaller than `rollout_batch_size`, the startup assertion fails. The reporter suggests either fixing the formula or updating the help text.
-- [#2561](https://github.com/THUDM/slime/issues/2561) (open): Reports that `_post` in `slime/utils/http_utils.py` retries every error, including HTTP 4xx responses that cannot succeed on retry (for example, a prompt longer than the context length). Such requests are sent up to 60 times with 1 s sleeps, so the caller sees the error only after about 60 s and the SGLang engines take extra load during rollout. The suggested fix is to raise 4xx errors immediately, except 408 and 429.
-
-**SGLang integration (RFC)**
-
-- [#2556](https://github.com/THUDM/slime/issues/2556) (open): This RFC proposes replacing the five SGLang patches in slime's v0.5.21 Docker build (`sglang.patch`, `sglang-deterministic.patch`, `sglang-top_p.patch`, `sglang-release_hicache.patch`, `sglang-pull_weights.patch`) with upstream SGLang implementations, one capability at a time. A patch would only be removed after checking the SGLang version pin, caller compatibility, and a relevant RL regression run, covering areas such as weight sync, PD disaggregation, deterministic/**FP8** paths, top-p sampling masks, and HiCache release. The RFC asks maintainers to decide on the migration approach, which rollout configurations must pass before a patch is removed, and when to update the pin. No code changes are proposed in slime yet.
+- [#2568](https://github.com/THUDM/slime/issues/2568) (open): The reporter says that in the `slimerl/slime:nightly-dev-20261027a-cu130` image, Transformer Engine 2.18 loads the apt-held system cuDNN 9.14 rather than PyTorch's pip cuDNN 9.20. With cuDNN 9.14, TE FusedAttention backward gives wrong gradients for packed sequences (THD) at head_dim 256 on Hopper (H800). dQ/dK/dV are about 20% off, and dK is about 6x off with GQA. No error is raised. The reported impact is silently wrong attention gradients when training head_dim-256 models such as Qwen3.5 with **Megatron**'s default `--attention-backend auto` or `fused`. The reported workaround is `--attention-backend flash`, which the repo's Qwen3.5 scripts already use. The reporter also says that pointing TE at cuDNN 9.28 fixes it.
+- [#2582](https://github.com/THUDM/slime/issues/2582) (open): The reporter says that slime's **Megatron** model providers (`model_provider.py` and the Qwen3.5-VL, GLM5-Next, Nemotron-H and Nemotron-H-VL plugins) do not forward `args.logit_dtype`, so Megatron-Core 0.20's `--output-logit-dtype fp32` is silently ignored. According to the report, logits are still rounded to bf16 in the LM head GEMM and then upcast. Users pay the memory cost of FP32 logits without getting FP32 precision. The reported RL impact is log-prob jumps near BF16 rounding boundaries that inflate `low_var_kl` KL loss, `ppo_kl` and `pg_clipfrac` by up to about two orders of magnitude.
+- [#2587](https://github.com/THUDM/slime/issues/2587) (open): The reporter says that in `slime/rollout/on_policy_distillation.py`, `post_process_rewards` uses `t_log_prob[-response_length:]`. When `response_length == 0` (for example, an aborted or empty completion), this keeps all of the prompt's teacher log-probs instead of returning an empty tensor. The reported impact is an on-policy **distillation** tensor-size-mismatch `RuntimeError` in the Megatron loss, or silent broadcasting for very short prompts.
 
 ## Stats
-- **Total Commits**: 0
-- **Analyzed Commits**: 0
-- **Active Contributors**: 0
-- **Files Changed**: 0
+- **Total Commits**: 1
+- **Analyzed Commits**: 1
+- **Active Contributors**: 1
+- **Files Changed**: 4
 - **Training-Specific Commits**: 0 (0% of total)
-- **New Issues**: 5 (5 open, 0 closed at collection time)
+- **New Issues**: 3 (3 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
