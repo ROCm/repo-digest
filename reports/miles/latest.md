@@ -1,205 +1,153 @@
-# miles Weekly Digest - 2026-11-26
+# miles Weekly Digest - 2026-12-03
 
 ## Summary
-Several training-correctness fixes landed this week. Bridge-built **Megatron** models now get the full **FP8**/**FP4** precision recipe, GLM-5 DSA indexer parameters are frozen (old checkpoints need `--no-load-optim`), and resumed **LoRA** runs keep their weight version. New features include multi-node pipeline-parallel **SGLang** rollout engines, TPU true on-policy **torchtitan** training, routed-expert **LoRA** for Qwen3.5/3.6 **MoE**, a BPO loss example, and continuation of **agent** turns cut by `finish_reason=length` (on by default). Among the newly submitted issues, a user reported a GLM-5.3 KDA int32 overflow in the pinned `flash-linear-attention` 0.5.2 at 87,382+ tokens, and another user proposed an RFC for FSDP trie packing.
+The **SGLang** v1.0.0 base-image bump makes breaking flag changes. AWS Trainium (Neuron) support and TPU FP8 and MoE true on-policy training on **torchtitan** also landed this week. Several training-correctness fixes went in as well: **Megatron** **LoRA** MoE gradient reduction, DeepSeek-V4.1 THD packing, an int32 overflow in the fla short-conv kernel, and **checkpoint**/resume consistency in `train_async` and for published weight versions. Users reported two new issues: a math reward hang on large boxed factorials (#5089) and a request to adopt Megatron's native FP32 parameter marker (#5106).
 
 Source: [radixark/miles](https://github.com/radixark/miles), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-11-19T23:11:08Z through 2026-11-26T23:11:08Z. Issue states reflect collection time.
+Window (UTC): 2026-11-26T23:39:01Z through 2026-12-03T23:39:01Z. Issue states reflect collection time.
 
 ## Key Changes
 
 ### 🔴 High Priority
 
-- Pass the full low-precision recipe (FP8/FP4, BF16 layer overrides, TE precision config file) to bridge-built Megatron models by *HEJIAN SANG* [a2e81a3](https://github.com/radixark/miles/commit/a2e81a39f949eec06969e448ec020143896df6dc)
+- Bump the **SGLang** base image to v1.0.0 and drop the deprecated `--sglang-enable-dp-attention` and `--sglang-dp-size` spellings by *Jiajun Li (RadixArk)* [7777156](https://github.com/radixark/miles/commit/777715600f9251e52bcfeec2afe1f0f923786a7c)
 
-    Fixes a numerics correctness bug. Bridge-built models, including **LoRA** models built through the bridge, previously received only `fp8` and `fp8_recipe`. Other precision flags stayed at provider defaults and silently trained in BF16. A new `apply_precision_args` helper now applies `fp8_param_gather`/`fp4_param_gather`, the quantizer factories, the `first_last_layers_bf16` and `num_layers_at_*_in_bf16` overrides, and `quant_recipe` from `--te-precision-config-file`. **Megatron** runs that use **NVFP4**/**MXFP8**-style recipes through the bridge should expect different numerics and memory behavior than before.
+    Breaking. `--sglang-dp-size` > 1 is now rejected, so attention DP must use `--sglang-attn-dp-size`. The attention-backend names changed (`nsa` → `dsa`, `compressed` → `dsv4`). `--sglang-disable-cuda-graph` is split into separate decode and prefill flags. Launch scripts need updating and images need rebuilding. **ROCm**/**AMD** images (rocm724-mi35x, rocm10-mi35x, rocm10-mi30x) also move to the v1.0.0 SGLang base tags.
 
-- Freeze Miles DSA indexer parameters in GLM-5 so DDP and weight decay skip them by *Alexander Zhipa* [b17bd2b](https://github.com/radixark/miles/commit/b17bd2b329a7c2b7559ab2c0add87419b2f28e6d)
+- Add **GRPO** training on AWS Trainium (trn3), using **torchtitan** with sglang-neuron rollouts, and a Neuron training platform with a one-hot vocab-parallel cross-entropy by *Zhichen Zeng (RadixArk)* [14704e3](https://github.com/radixark/miles/commit/14704e33c4a9c71183bceed5e83607fa9ddf1131), [cb92d70](https://github.com/radixark/miles/commit/cb92d708f117ed23f3b8feec9f1f2cd8e9a224d0)
 
-    Fixes a training correctness problem with `--dsa-impl miles`. Weight decay was shrinking the gradient-free indexer weights every step, which drifted the top-k selection that the **SGLang** rollout engine serves. **Checkpoint** compatibility changes: resuming from a pre-change checkpoint with optimizer state fails on distributed-optimizer bucket sizes, so use `--no-load-optim`. Converted HF checkpoints, `release` checkpoints and **LoRA** runs are unaffected.
+    Adds `MILES_ACCELERATOR=neuron`, `docker/Dockerfile.neuron`, NKI kernels and Trainium launchers for Qwen3-4B and Qwen3-30B-A3B. Weight sync depends on a Dockerfile patch to sglang-neuron that has been proposed upstream but has not shipped there. The new cross-entropy avoids gather/scatter races on Neuron and saves one fp32 buffer per microbatch. The CUDA path is unchanged.
 
-- Resumed **LoRA** runs now continue the weight version saved in the adapter checkpoint by *Nan Jiang* [1cc3d62](https://github.com/radixark/miles/commit/1cc3d62ec7cee704c7c87c0cc2552a7460881b90)
+- Add channelwise W8A8 FP8 rollout and **torchtitan** training on TPU v7x by *HEJIAN SANG* [d3a9604](https://github.com/radixark/miles/commit/d3a96045adf3fffe944a5d1efa6559c9fbcac22d)
 
-    Adapter-only **checkpoint** saves now record `weight_version`, and `restore_single_lora` restores it. Before this, resumed **Megatron** LoRA runs restarted the version counter, which could break policy consistency between **rollout** and training in long-running **async** jobs. Older adapter dirs and torchtitan dirs keep the version that `--load` restored.
+    Adds the beta options `--titan-fp8-recipe` (`rowwise`, `rowwise_with_gw_hp`) and `--titan-fp8-filter-fqns`. Weights are re-quantized after the BF16 ICI weight sync. The feature can't be combined with `--true-on-policy-mode` or pre-quantized checkpoints. Expect higher `train/train_rollout_kl` than with BF16.
 
-- Make pipeline-parallel SGLang rollout engines work: add `--sglang-pp-layer-partition`, derive TP as GPUs/`pp_size`, and scale health timeouts per stage by *Asaf Gardin* [2e724d9](https://github.com/radixark/miles/commit/2e724d993aadc6afcb72cb16ff3b2ad239594ba4)
+- Add TPU true on-policy training for Qwen3 MoE and Qwen3.5-family MoE on **torchtitan** by *HEJIAN SANG* [97c9c59](https://github.com/radixark/miles/commit/97c9c5970dfba2ff3287ece293b08d700a294a75)
 
-    **SGLang** rollout engines can now span multiple nodes with one pipeline stage per node. **Breaking:** `--rollout-num-gpus-per-engine` now means TP × PP GPUs, so existing scripts that set `--sglang-pp-size` will get a different TP. Health-check budgets now scale with `pp_size` for launched and external engines (**rollout**, **router**, **Ray** cells), which avoids false unhealthy marks on cold start. Megatron pipeline layout, including the **LoRA** bridge, now goes through a shared `apply_pipeline_layout` helper.
+    Reruns SGLang's MoE routing and experts kernels so trainer log-probs match **rollout** bit for bit. New validation: `--true-on-policy-mode` now rejects routing replay and **R3** (`--use-routing-replay`, `--use-rollout-routing-replay`).
 
-- Add TPU true on-policy training for Qwen3 and dense Qwen3.5-family models on the torchtitan backend by *HEJIAN SANG* [70a07ef](https://github.com/radixark/miles/commit/70a07ef75efe7de4504a145b5d9df29135512ee5)
+- Fix **LoRA** routed-expert adapters to reduce over their expert weight's group, and skip stub optimizers by *Nan Jiang* [6b37c32](https://github.com/radixark/miles/commit/6b37c32541e72215ff3ce8a634b3cb6e5590667b)
 
-    With `--true-on-policy-mode` on TPU, the **torchtitan** trainer uses sglang-torchtpu batch-invariant ops so trainer log-probs match the **SGLang** rollout bit for bit. That removes the train/rollout mismatch that **TIS**-style corrections otherwise handle. The mode has strict constraints: TP/CP/PP all 1, one GPU per engine, no **LoRA**, dense models only, plain temperature sampling, `entropy_coef` 0, and at most 128 packed sequences per microbatch. Startup validation rejects unsupported configurations.
+    Fixes a **Megatron** MoE LoRA correctness bug. Adapter gradients were not reduced over the expert-DP group when EP > 1 or ETP != TP, so ranks could diverge. Checkpoint save, optimizer reset and checksums now skip the empty dense stub optimizers.
 
-- Add native shared-outer routed-expert **LoRA** for Qwen3.5/3.6 **MoE** in the **Megatron** raw mode by *Nan Jiang* [ceae9c5](https://github.com/radixark/miles/commit/ceae9c5f3f901e2f03af3ad23187f78b132aac19)
+- Native **LoRA** now draws each A matrix whole and shards it, so initialization no longer depends on the TP/EP split by *Nan Jiang* [1946a90](https://github.com/radixark/miles/commit/1946a90f0e180116cec499ebed1550789d59cdcc)
 
-    Under `--megatron-to-hf-mode raw`, routed-expert adapters (`experts.gate_up_proj`/`down_proj`) can now be trained via `PackedGroupedExpertsSpec`. This requires `--experts-shared-outer-loras` and `--expert-tensor-parallel-size 1`. The new startup assertions require gate/up and down to be targeted together, because **SGLang** otherwise ignores the expert weights, and they may reject target sets that previously started.
+    Initialization is now deterministic, seeded by `args.backend.seed`, and also covers **MultiLoRA**/**multi-policy** slot redraws. Initial LoRA weights will differ from earlier runs with the same seed. `LoRAConfig` gains a `seed` field.
 
-- Add Bellman Policy Optimization (BPO) custom loss example and a `pg_loss_fn` hook in `policy_loss_function` by *wl45361* [0c55a4a](https://github.com/radixark/miles/commit/0c55a4af17a80376df0475bbf9534ef3aec77b3c)
+- Keep THD-packed samples separate in DeepSeek-V4.1 attention, compressor, indexer and Engram by *Xiuyu Li (UC Berkeley)* [7944911](https://github.com/radixark/miles/commit/794491185a9e2e02489555e39a1e2c80c60d4115)
 
-    An experimental BPO plugin (`--loss-type custom_loss`, `--bpo-smoothing`, `--bpo-weight-cap`) runs on top of **GRPO**. It replaces PPO's clipped ratio with a stop-gradient complementary-probability weight. Core `policy_loss_function` gains an optional `pg_loss_fn` hook, and entropy, KL, OPSM and **TIS** still apply with it. OPSM masking now uses `torch.where`. On **Megatron**, `custom_loss` uses `fp32_output=True`, so full logits take about 2× the memory.
+    Fixes a bug where packed samples under `--qkv-format thd` leaked into each other, including under CP. Breaking constraint: indexer replay can no longer be combined with packed THD samples. Use `--micro-batch-size 1` without dynamic batch size, or use `bshd`.
 
-- Continue agentic session turns cut by `finish_reason=length` by closing open reasoning and tool-call blocks (new `--allow-truncated-continuation` flag) by *Jiajun Li (RadixArk)* [350ab20](https://github.com/radixark/miles/commit/350ab2015da3c48b1e7464726ff280f95c5fc1e9)
+- Patch the fla 0.5.2 short-conv kernels to use int64 row offsets in all CUDA Docker images by *Fuyuan Bie* [a07a5d2](https://github.com/radixark/miles/commit/a07a5d2a5698c8398832a548a93848d5d42342d3)
 
-    The v1 and v2 **SGLang** session servers now extend a length-truncated turn instead of ending the trajectory. They append closer tokens with loss mask 0, which changes **rollout** sample structure and **agent** trajectory length. The flag is **on by default** for families that declare a closer, so existing runs change behavior on upgrade. Use `--no-allow-truncated-continuation` to keep the old HTTP 409 behavior. The `tito_session_mismatch` check now compares the closed form.
+    Fixes out-of-bounds reads and writes once T·D ≥ 2³¹. This corrupted long-sequence GLM-5.3-Flash KDA training in **Megatron**. Rebuild images if you run long-context KDA models.
 
-- Continue Muse Spark turns cut by `finish_reason=length` in the session server, and reject client-supplied server-only message keys by *Jiajun Li (RadixArk)* [0685f4b](https://github.com/radixark/miles/commit/0685f4b3b346000095699823aa11d8bbda010434)
+- Save rollout state before the model **checkpoint** in `train_async`, and defer or settle the prefetched next rollout around saves by *Nan Jiang* [4cb3532](https://github.com/radixark/miles/commit/4cb3532296cd9c5d93b652b26fda170277e91671)
 
-    `muse_spark` truncated turns are now extended with loss-masked closer tokens and stored under a server-only `truncated_turn` key. Previously these requests returned HTTP 409. **Behavior change for agent clients:** messages that carry server-only keys (`truncated_turn`, Inkling `content_blocks`, DeepSeek-V4 `content_leading_whitespace`) now get HTTP 400 and leave the session unchanged.
+    Improves **fault tolerance**: a failed rollout-state write no longer leaves a published checkpoint with stale data progress, and snapshots capture the prefetched rollout together with its data cursor. Fully-async and colocate paths keep their existing behavior.
+
+- Persist the torch_native published weight version across **checkpoint** save and resume by *Yueming Yuan* [2cc614f](https://github.com/radixark/miles/commit/2cc614f45d063c60a66cbeb6bebd1a71e18c2c61)
+
+    FSDP and **torchtitan** actors previously reset the version to 0 on resume. That broke **async** rollout policy consistency. The version is now written atomically, and the actor refuses to start if the file is missing for the resumed rollout. Older checkpoints still load, with a warning.
+
+- Decode both **R3** routed-experts payload formats (int32 and zstd narrow dtypes) and fetch only new rows per turn by *HEJIAN SANG* [f0b9a39](https://github.com/radixark/miles/commit/f0b9a39042025ed144567afbd52099eefccace26)
+
+    With the zstd encoding, routing metadata shrinks from about 60 MB to about 15 MB per 32K-token sample, and multi-turn **rollout** fetches only the new rows. Custom code that assumes int32 `rollout_routed_experts` needs review. Under PD disaggregation, use zstd only with a row-merging **router**.
 
 ### 🟡 Medium Priority
 
-- Add **TITO** truncation closing for assistant turns cut by `finish_reason=length` across model families by *Jiajun Li (RadixArk)* [36c4ce8](https://github.com/radixark/miles/commit/36c4ce88a53c46d8e8863b0fb25359c8dfa97fcc)
+- Harden disk-delta weight sync to match canonical **checkpoint** byte layouts, with stricter validation by *Nan Jiang* [5b0ffc8](https://github.com/radixark/miles/commit/5b0ffc8c56f21a7a319359236dde1513fd09508a)
 
-    Adds `close_truncated_turn`/`check_turn_structure` and per-family `TruncationGrammar` definitions for DeepSeek, GLM, Kimi, MiniMax, Qwen3.5 and Nemotron3. Open `<think>` and tool-call blocks are closed correctly, so multi-turn **agent** **rollout** sessions keep token-level consistency. This is the foundation for the high-priority continuation changes above.
+    Each tensor's dtype, shape and size are now checked, and duplicate or missing tensors are errors. A failure on one rank now fails all ranks together instead of leaving the rest hanging. Mismatches surface as errors instead of silently corrupting **SGLang** weights.
 
-- Continue Inkling turns cut by `finish_reason=length` in the session server (TITO) by *Jiajun Li (RadixArk)* [ef9ff34](https://github.com/radixark/miles/commit/ef9ff34d1e5482f5b37ee3c96f643a5ea94810ef)
+- Disk-delta weight sync: support non-CUDA devices and add wave-based engine reload by *Zhichen Zeng (RadixArk)* [35f6f65](https://github.com/radixark/miles/commit/35f6f65efec3e3b5b71b396cd7ce2f405218bed6)
 
-    Inkling now declares a truncation closer, so follow-up requests after a `max_tokens` cutoff no longer get HTTP 409. An unfinished tool call is stored with its recipient and partial JSON but is not treated as a call.
+    The sender now uses `torch.accelerator` and gloo, and it reuses pinned host buffers between syncs. The new `--update-weight-disk-reload-wave` option limits how many engines reload at once, which bounds peak host memory. The default behavior is unchanged.
 
-- Centralize reasoning/answer delimiters in new `miles/utils/reasoning.py`, shared by TITO tokenizers and rm_hub graders by *Jiajun Li (RadixArk)* [fe7037f](https://github.com/radixark/miles/commit/fe7037f561910f26ac4eccf9082bc5f4410488f8)
+- Fix **LoRA** adapter restore so `--no-load-optim` skips the saved optimizer param scheduler, via a new `adapter_no_load_optim` flag by *Nan Jiang* [82202ca](https://github.com/radixark/miles/commit/82202ca58e78f67c8c6d4d131b2cce7d04e296c3)
 
-    The **TITO** truncation grammars and the `deepscaler`, `gemma_math` and `gpqa` reward functions now share `REASONING_DELIMITERS`. `deepscaler`/`gpqa` grading now uses `extract_after_reasoning`. **Reward values may change** for multi-delimiter model families, so check reward consistency on affected runs.
+    Keeps the LR schedule consistent on **Megatron** LoRA resume. `MegatronCkptLoadConfig` now has a required field, so code that constructs it directly must be updated.
 
-- Split the monolithic TITO tokenizer into per-family modules (base, deepseek, glm, inkling, kimi, minimax, muse_spark, nemotron, qwen) by *Jiajun Li (RadixArk)* [fec59ea](https://github.com/radixark/miles/commit/fec59eaa329d690980d1ed3834603f948127b399)
+- Fix rollout so compact batches get a dynamic global batch size, and reject unsupported training-side scheduling by *Nan Jiang* [5395e5f](https://github.com/radixark/miles/commit/5395e5fc79b7fde8828b47ac8595b3c61f90c388)
 
-    About 1,400 lines in `tito_tokenizer.py` became a `tito_tokenizer/` package, with no intended behavior change. Code that imports from the old module path should be checked against the new package exports. New families register a `TITOTokenizer` and `FIXED_TEMPLATE` in the package.
+    With `--use-dynamic-global-batch-size`, a compact batch now trains in one step. Configurations that would split a batch's rollouts across steps now raise a `ValueError` instead of stepping incorrectly without warning.
 
-- Fix math reward to extract `\fbox{}` answers, not just `\boxed{}` by *Catherine Lee* [a0a68c6](https://github.com/radixark/miles/commit/a0a68c6e9b53089c5709e5dbadf19ca5c4530fc9)
+- Retry session chat turns lost to backend transport errors, with a no-retry header once retries stop by *Nan Jiang* [af3a2d9](https://github.com/radixark/miles/commit/af3a2d902e1f5e12ac98c3f73514c8029184f7ae)
 
-    Correct `\fbox{}` answers previously got zero **rollout** reward in the math/deepscaler graders. **GRPO** reward curves may shift upward for affected runs.
+    Session turns are retried up to 60 times, 1 s apart. When the output store is in use, only connect failures before dispatch are retried. This makes long-running **agent**/**rollout** sessions more resilient to **router** or backend restarts.
 
-- Fix DrGRPO example reducer to read miles' parallel state instead of Megatron's `mpu` by *Catherine Lee* [8668b1e](https://github.com/radixark/miles/commit/8668b1ec3c1ab0c22e284183867f7085d7af3872)
+- Merge a session's multi-turn samples in a single pass instead of pairwise, removing quadratic cost, by *Nan Jiang* [83017b7](https://github.com/radixark/miles/commit/83017b78dca6a90da2f77666871734a751456bed)
 
-    The Dr.**GRPO** reducer now works on the **Megatron**, **FSDP** and **torchtitan** backends; it still requires CP size 1. The `--custom-pg-loss-reducer-function-path` docs and help text now use dotted-path syntax.
+    Lowers CPU overhead when assembling long **agent** trajectories. Output should be the same, but the error messages for mismatched top-k fields and metadata changed.
 
-- Allow score centering with DFlash speculative decoding, requiring exact acceptance thresholds by *Nan Jiang* [54300c0](https://github.com/radixark/miles/commit/54300c0068cebd559a29f558d392fd5971d92876)
+- Skip non-numeric rewards when bucketing zero-std groups in rollout metrics by *HEJIAN SANG* [b9a8059](https://github.com/radixark/miles/commit/b9a805954557c8b4685542daf4e5f12fc5a00ef4)
 
-    Score centering now permits **SGLang** `DFLASH` speculative **rollout** when both acceptance thresholds are 1.0. Configs that combine score centering with a non-DFLASH algorithm still fail validation.
+    Fixes a metrics crash on OPD teacher dict rewards or `None` rewards from aborted episodes. The crash could break long-running **GRPO** runs.
 
-- Stride pad-token routing replay fill across experts instead of piling onto the first experts by *Maxwill Lin* [96afce3](https://github.com/radixark/miles/commit/96afce3694bf70a8669a2c3cd9b4744e4d8112c5)
+- Cache per-pass weight amax and batch amax reductions in **NVFP4** fake QAT by *Ziang Li (University of Michigan)* [14508bb](https://github.com/radixark/miles/commit/14508bbc1d689a16e9565073cfcbfdd0a927619a)
 
-    In MoE routing replay (**R3**-style), `fill_replay_padding` now spreads padding rows across experts instead of always using experts 0..top_k-1. This avoids dispatch hotspots in torchtitan compile warmup and the DeepSeek V4.1 indexer. Non-padding rows are unchanged.
+    A **performance** improvement for **Megatron** NVFP4 QAT that avoids re-reading expert weights on every forward. The test comments say results match the uncached path bit for bit. It is gated by `OPEN_TRAINING_NVFP4_FAKE_QAT_FLAG`.
 
-- Fix DSA indexer top-k for a lone query row by keeping the padded row stride (new `score_rows` helper) by *Nan Jiang* [0c424f1](https://github.com/radixark/miles/commit/0c424f105e01f836ebe97c72ff39505ab950392a)
+- Enable fused FP32 weight gradient accumulation in the GLM-5.2 **NVFP4** W4A16 e2e test and add fused/unfused TE GroupedLinear coverage by *Ziang Li (University of Michigan)* [863ec92](https://github.com/radixark/miles/commit/863ec92c2870d1a03b859cebb7fe0dbdef6ef7a1)
 
-    Fixes rejected top-k calls in DeepSeek-V4/V4.1 indexers when a context-parallel rank holds a single query row with an unaligned key count (**Megatron** training).
+    Test-only. It confirms that NVFP4 numerics match native TE bit for bit with gradient accumulation fusion on.
 
-- Fix glm5_next (GLM-5.3-Flash) **Megatron** raw HF export to use checkpoint tensor names by *Nan Jiang* [38574a2](https://github.com/radixark/miles/commit/38574a2b2e1e40521c09414152635b6879daed0f)
+- Pin the TPU Docker image to newer sglang-torchtpu main commits, 1653c351bb (includes #2497) and then 2039fe8bad (includes #2545), by *HEJIAN SANG* [1fd446b](https://github.com/radixark/miles/commit/1fd446b7f5a27e14af2c48cb7a269defa5b7c5ad), [4045371](https://github.com/radixark/miles/commit/404537162a81bc9f2fc6171a0a4b7bf01ce758cc)
 
-    Exported text-stack weights now use the `model.language_model.` prefix to match the **checkpoint** layout. This fixes weight loading in **SGLang**/HF.
+    Dependency bumps to the **SGLang** TPU backend. TPU users should rebuild their images, and rollout behavior may change.
 
-- Add native shared-outer routed-expert **LoRA** support for GLM-5.3-Flash in the **Megatron** backend by *Nan Jiang* [f205db8](https://github.com/radixark/miles/commit/f205db8cc70498084c49a4094201f7042945b82e)
+- Add true on-policy rows for Qwen3-4B and Qwen3.5-2B to PR and nightly TPU CI, plus a Qwen3.5-2B TPU launcher model by *HEJIAN SANG* [f4f2281](https://github.com/radixark/miles/commit/f4f228138d80eac9402aafc0d1c04d1fa34529f6)
 
-    With `--experts-shared-outer-loras`, routed experts can take shared-outer adapters. The launcher still leaves routed experts out by default, so existing runs are unaffected.
-
-- Keep base weight bytes in merged **LoRA** export when merging leaves values unchanged (e.g. -0.0 stays -0.0) by *Nan Jiang* [41da3bf](https://github.com/radixark/miles/commit/41da3bfa902f014979d5ac313af3ce3ff47cc906)
-
-    Merged **Megatron** LoRA exports are now bit-exact with the base model wherever the delta is zero. This helps checkpoint comparison and weight-sync consistency.
-
-- Move train-data object-store `put` off the rollout executor event loop via `asyncio.to_thread` by *Nan Jiang* [a0c90b9](https://github.com/radixark/miles/commit/a0c90b929dbf098e6544801305f1e994581c284d)
-
-    Slow object-store puts no longer block the fully-**async** **rollout** producer. This reduces stalls in long-running **Ray** RL jobs.
-
-- Run on **SGLang** builds without deprecated DP-attention flags; send the admin API key on admin routes by *HEJIAN SANG* [ec8bb5a](https://github.com/radixark/miles/commit/ec8bb5a31f70563fbec175f399debd64d6d8fcef)
-
-    Miles now tolerates SGLang builds that dropped `--enable-dp-attention`. `SGLangApiClient` sends a separate `admin_api_key` on admin routes, falling back to `SGLANG_ADMIN_API_KEY` for external engines. The key is plumbed through **Ray** rollout cell specs. This affects deployments that use admin keys, external engines or newer SGLang builds.
-
-- Pin newer sglang-torchtpu commit in the TPU image and require an admin key for weight updates by *HEJIAN SANG* [2beab27](https://github.com/radixark/miles/commit/2beab27e63dd3674036aea8a10ab9c67a48a8e36)
-
-    The TPU **SGLang** engine now refuses weight updates without `SGLANG_ADMIN_API_KEY`. **torchtitan** TPU RL users must export the same key in both the engine and trainer shells.
-
-- Add SSE decoding for Dynamo generate streams inside the existing HTTP retry transport (`response_decoder` in `http_utils.post`) by *Zhongdongming Dai (NVIDIA)* [c6e33b6](https://github.com/radixark/miles/commit/c6e33b68df8effc8358d15383bb93862339bbedf)
-
-    Adds a robust SSE parser for Dynamo-backed generation. Decoder failures and other permanent errors now fail once with the original reason. Only 408/429/5xx and producer-marked errors are retried, which improves **router**/**rollout** reliability. Non-streaming paths are unchanged.
-
-- Skip vision processing for text-only prompts in `process_vision_info` by *Alexander Zhipa* [4dfc8b4](https://github.com/radixark/miles/commit/4dfc8b41902979a0666df4cfe24e8a10b2aa76ea)
-
-    Text-only checkpoints that ship an `AutoProcessor` config no longer need `qwen_vl_utils` or an image processor, which fixes **rollout** data-processing failures. Image and video prompts still raise `ImportError` if the dependency is missing.
-
-- Name the primary W&B run after `--wandb-exp-name` and handle a missing wandb group by *Alexander Zhipa* [c349799](https://github.com/radixark/miles/commit/c34979946baf1c7f94c53e3db76d06f684efd6f8)
-
-    Primary W&B runs now get predictable names, and runs without a `wandb_group` no longer fail with a `None + str` error. This improves **observability** for long-running RL jobs.
-
-- [AMD] Enable more MI350 nightly CI tests and add ROCm support for the fake INT4 quant kernel and image build by *Xinyu Jiang (CMU)* [271cbfc](https://github.com/radixark/miles/commit/271cbfca7a1989be01eec9a74fe0f5eb1fef0cf5)
-
-    `fake_int4_quant_cuda` now compiles under HIP and is installed in `Dockerfile.rocm`. New MI350 nightly tests cover FSDP **R3**, multi-**LoRA**, LoRA GDN, the quantizer and MiniMax M3. **ROCm impact:** AMD users get **INT4** fake-quant support and broader nightly regression coverage.
-
-- Pause scheduled ROCm CI runs on Spur by removing the cron triggers from `pr-test-rocm.yml` by *Xinyu Jiang (CMU)* [9011e81](https://github.com/radixark/miles/commit/9011e812d091a7bbc57d508898b93a081f2497d0)
-
-    **ROCm impact:** long ROCm tests now run only on PRs labelled `nightly` and `run-ci-long`, or via `/rerun-test`. ROCm metric baselines accumulate more slowly. There is no runtime change.
-
-- Scope CI metric-history gate storage to the writing repository by *Yueming Yuan* [c1f7aa6](https://github.com/radixark/miles/commit/c1f7aa696a2b694d1ea20a097a064e8c81baa89a)
-
-    Baselines are now scoped per repository, including on the ROCm CI path. The hosted `runs` table needs a `repository` column, provisioned out-of-band. CI only.
-
-- CI: strip the host docker socket from job containers on every self-hosted runner via a `docker` wrapper hook by *Yueming Yuan* [d8a5b24](https://github.com/radixark/miles/commit/d8a5b245c88a9767abe48cfab0fab94164c11b97)
-
-    Closes a path to host root from CI jobs. Maintainers must reinstall the hook on existing runners, and jobs that relied on the docker socket will fail.
-
-- CI: name Docker image repository after `github.repository` instead of hardcoding `radixark/miles` by *Yueming Yuan* [ecf1987](https://github.com/radixark/miles/commit/ecf19870da3932f5af9278cea5559eb6303f6cb3)
-
-    Forks no longer touch `radixark/miles` images, and `docker/build.py` gains `--image-repo`. The TPU and ROCm PR images stay pinned to `radixark/miles`. CI and image maintainers only.
+    Guards **torchtitan** trainer–engine log-prob equality against **regression**, including after weight sync. MoE has no true on-policy CI row yet.
 
 ### 🟢 Low Priority
 
-- Add a truncate rollout to the session verifier to test continuing turns cut by `finish_reason=length` by *Jiajun Li (RadixArk)* [db993aa](https://github.com/radixark/miles/commit/db993aaca3e53abfe90fdfe42b046496805085fa)
+- Drop the TPU patch that disabled pinned memory for **torchtitan** **FSDP2** CPU-offload shards by *HEJIAN SANG* [c2b537c](https://github.com/radixark/miles/commit/c2b537c1a9cd67528268c958056a3cab94eb7fb1)
 
-    Adds GPU verifier coverage for **TITO** truncated-turn continuation. `SPEC_UNFINISHED_RATIO_THRESHOLD` is renamed to `UNFINISHED_RATIO_THRESHOLD`.
+    TPU CPU offload now uses the default pinned policy. Users who enable it should watch for the deadlock the patch originally worked around.
 
-- Clarify the `deepscaler` and `math` reward grading contracts in `rm_hub` comments by *Jiajun Li (RadixArk)* [4ad60af](https://github.com/radixark/miles/commit/4ad60afd3330b1a7219eac7705200f725c9c1267)
+- Drop the sglang-torchtpu API contract CI job and its tests for the TPU path by *HEJIAN SANG* [9d91994](https://github.com/radixark/miles/commit/9d91994a0af5180c39ce18d1aa513ed17b2afb53)
 
-    Comment-only change. It documents strict post-reasoning grading for `deepscaler` and verl-aligned `\boxed{}` extraction for `math`.
+    No runtime change, but pin bumps are no longer checked automatically against the TPU weight-sync and rollout API contract.
 
-- Refactor mbridge: share DeepSeek-layout MTP name mapping via new `DeepseekMtpBridgeMixin` by *Nan Jiang* [6f973c9](https://github.com/radixark/miles/commit/6f973c9e4c0608c3b06e06fbcf7710efb2b93f6f)
+- Pin sglang-torchtpu to main commit 2cae993ed2 in the TPU Docker image by *HEJIAN SANG* [9e3a921](https://github.com/radixark/miles/commit/9e3a92165e1b081831408a30eba9b8ed782447eb)
 
-    Deduplicates the MTP conversion for DeepSeek-V3.2 and GLM-4.7-Flash **Megatron** checkpoints. The mapping is intended to stay the same.
+    Changes only the TPU image build pin.
 
-- Add Inkling 2 Mini recipe docs page (torchtitan backend, colocated **SGLang**, GRPO on 8× B200) by *Zhichen Zeng (RadixArk)* [44c464f](https://github.com/radixark/miles/commit/44c464f5fef2c953282a62db1a367f4d48df0533)
+- TPU CI: run every launcher on `run-ci-tpu` PRs with a two-step recipe and a GCS-backed compile cache by *HEJIAN SANG* [a9b2ac6](https://github.com/radixark/miles/commit/a9b2ac6125a88d3e2bdc9e2da76629e8bc93ee19), and derive the TPU launcher list from the `timeout` map [fa2f6ca](https://github.com/radixark/miles/commit/fa2f6cab73dacc40db5a670db30da77ad00723f5)
 
-    Docs-only change. It covers the **torchtitan** FSDP2 setup, BF16 conversion, `--save-hf` **checkpoint** export and expected health metrics.
+    CI only. Broader TPU coverage with faster repeat runs.
 
-- Speed up CPU CI via test fixes, skipping empty Stage B, and rebalancing suites by *Jiajun Li (RadixArk)* [9779b14](https://github.com/radixark/miles/commit/9779b148031a7aa69265ebbadb3c9da18b669ffb)
+- Lark CI notifications: TPU nightly fail/timeout cards, green pass cards, a fixed "miles (TPU) Nightly Test" title by *HEJIAN SANG* [db5ef16](https://github.com/radixark/miles/commit/db5ef16705cfee8d0dfb6130901fccc87acbad97), [d2b7e69](https://github.com/radixark/miles/commit/d2b7e691ed23656a26df50a8fb99fd264bbe2f43), [89e0925](https://github.com/radixark/miles/commit/89e092550d493c8243cc8dadc8f1241e65eb7e58); and a `--rerun-only` mode for `CI_STATUS_CARD=off` by *Yueming Yuan* [1f70622](https://github.com/radixark/miles/commit/1f70622647d32374bb3549634ec7584b575e6082)
 
-    CI only. CPU CI should turn around faster, and the CI registration rules are updated.
+    Better CI **observability**, with no runtime impact.
 
-- Make the Lark CI notifier handle failed or truncated GitHub job reads by *Jiajun Li (RadixArk)* [0989f48](https://github.com/radixark/miles/commit/0989f4842fbd3b8a8b8f99a993daa9cbe8d48e32)
+- CI: let runner sets on one host share GPUs through per-device flock locks by *Yueming Yuan* [f063b71](https://github.com/radixark/miles/commit/f063b71f2c7c4b5eada377578ecce90382e6c261)
 
-    The notifier now retries GitHub reads and falls back to a run-level card, so nightly CI failures are less likely to go unreported.
+    CI infrastructure only. Operators must re-add the existing runners before adding a second set on the same host.
 
-- Isolate CI GPU job containers from the host and other runners (drop `--privileged` and `--ipc=host`) by *Yueming Yuan* [47fcca1](https://github.com/radixark/miles/commit/47fcca1229bef53d4d4dd4f94a2305d93b3c75cb)
+- Fix the **torchtitan** **LoRA** **checkpoint** test (set actor args before init, add `backend.load` and `true_on_policy_mode=False`) by *Yueming Yuan* [099f9cd](https://github.com/radixark/miles/commit/099f9cd8fad7674d26bca6adc7e0718ea37bbdb6), [0f57131](https://github.com/radixark/miles/commit/0f571317b8189119e208b7821a80ab5669e827c4)
 
-    GPU CI jobs now get only `SYS_PTRACE`/`SYS_NICE`, InfiniBand devices and scoped data mounts. Multi-GPU tests that rely on **CUDA** IPC or NUMA binding may need these capabilities.
+    Test-only fixes that keep torchtitan CI coverage working.
 
-- Fail GPU CI jobs whose container has the host docker socket mounted by *Yueming Yuan* [afb139f](https://github.com/radixark/miles/commit/afb139f25a2b2f9bca150d8da6b853eec9ad76c3)
+- Add an Ergo (Amazon 1.1T MoE) **LoRA** RL recipe docs page and index entries by *Yueming Yuan* [6105dd8](https://github.com/radixark/miles/commit/6105dd829f7c2657fd916ca949b46023cad8a96f)
 
-    Runners without the `job-container-docker` hook now fail GPU CI instead of running jobs with host-root access.
-
-- Add a CI job-start hook that deletes other repositories' checkouts from the runner work directory by *Yueming Yuan* [bb40e28](https://github.com/radixark/miles/commit/bb40e2875f16b987a7357b26e1b18f1f898834e2)
-
-    This affects only runner operators, including the B200 and aliyun runners.
-
-- Restrict wheel publishing, fork image builds, and ROCm/TPU PR tests to radixark/miles by *Yueming Yuan* [ce4985d](https://github.com/radixark/miles/commit/ce4985d944539a408354af5ba1de5e78445de21e)
-
-    Forks can no longer publish wheels or use the MI350/TPU runners. **ROCm impact:** forks can't run ROCm CI.
+    Documentation only. The `scripts/run_ergo.py` launcher and the `miles_plugins/models/ergo/` plugin it describes are not part of this commit.
 
 ## Newly Submitted Issues
 
-- [#5054](https://github.com/radixark/miles/issues/5054) (open): **Bug report:** GLM-5.3-Flash KDA training with the pinned `flash-linear-attention` 0.5.2 hits int32 row-offset overflow in fla's short-convolution kernels at 87,382+ tokens in a single sequence (`T * D >= 2**31`, with D = 24576). The reporter says this causes silent out-of-bounds reads and writes, which they saw as `found NaN in local grad norm` on a 91k-token sequence. They included a reproduction script. They point to fla 0.6.0 (bumped in draft #4965) or a small patch on 0.5.2 as fixes. This is user-reported and not yet confirmed by maintainers. It could affect long-context training of models with wide short-conv layers.
-- [#5037](https://github.com/radixark/miles/issues/5037) (open): **RFC:** opt-in `--trie-packing` for the **FSDP** backend, which would train each shared token prefix once (prefix tries, similar to SGLang's radix cache). The author reports 1.4×–3.0× step speedups and lower peak memory on tau2-bench agentic RL workloads, with bit-identical step-0 log-probs. A stack of 8 draft PRs (#5021–#5028) is proposed. This is not merged.
-- [#5060](https://github.com/radixark/miles/issues/5060) (open): **Feature request:** `--dynamic-global-batch-steps N`, which would allow several optimizer steps per rollout together with `--use-dynamic-global-batch-size`. Today that option pins training to one step per rollout. The motivation is agentic rollouts with variable sample counts. The author asks how this should interact with `--num-steps-per-rollout` and with #4714 (weight versioning).
-- [#5018](https://github.com/radixark/miles/issues/5018) (open): **Question:** whether miles could use Megatron's native `RouterReplay` API instead of its Megatron fork patch for **R3** routing replay, and which configs or custom routers would still need the fork patch.
-- [#4991](https://github.com/radixark/miles/issues/4991) (open): **Feature request:** multimodal (image-text) **GRPO** support for DeepSeek-V4.1-Flash-1017. The current documented recipe drops vision tensors during checkpoint preparation, so training is text-only. The user asks about the roadmap and about reusing the Inkling multimodal RL infrastructure.
-- [#4969](https://github.com/radixark/miles/issues/4969) (open): An outreach request from Hugging Face asking maintainers to check the paper results and metadata listed on Papers with Code. It has no code or user impact.
+- [#5089](https://github.com/radixark/miles/issues/5089) (open): A user reports that the `--rm-type math` reward (`grade_answer_verl`) hangs when a response boxes a large factorial such as `(10^7)!` and the ground truth is not a plain integer. sympy computes the factorial exactly during parsing, and the grader has no timeout, so the reward call can stall **rollout** reward computation indefinitely. The report includes a CPU repro with timings and notes that the earlier power-tower guard (#4454) does not cover `!`. This is a user report and has not been confirmed as a regression.
+- [#5106](https://github.com/radixark/miles/issues/5106) (open): A feature request to replace miles' Megatron-fork hook, which restores selected params to FP32, with Megatron's native `mark_keep_in_fp32` marker for Qwen and Kimi. The reporter asks that both training and HF checkpoint conversion be checked to keep the intended precision.
 
 ## Stats
-- **Total Commits**: 42
-- **Analyzed Commits**: 42
-- **Active Contributors**: 12
-- **Files Changed**: 378
-- **Training-Specific Commits**: 11 (26.2% of total)
-- **New Issues**: 6 (6 open, 0 closed at collection time)
+- **Total Commits**: 37
+- **Analyzed Commits**: 37
+- **Active Contributors**: 8
+- **Files Changed**: 397 (summed across commits)
+- **Training-Specific Commits**: 14 (37.8% of total)
+- **New Issues**: 2 (2 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
