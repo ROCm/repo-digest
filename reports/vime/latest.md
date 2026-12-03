@@ -1,20 +1,20 @@
-# vime Weekly Digest - 2026-11-26
+# vime Weekly Digest - 2026-12-03
 
 ## Summary
-No commits already merged into main have commit timestamps within the last 7 day(s), and no new issues were submitted in this window. The most recent commit on `main` ([8707a5a](https://github.com/vllm-project/vime/commit/8707a5a7156223ce1d92c65279e2eed748addb82)) is dated 2026-11-11, before this window.
+One change was merged this week. It adds pluggable accelerator backend hooks to **Ray** scheduling, child-process environments, **Megatron** startup, and train-to-rollout **weight sync**. The hooks do nothing by default, but GPU execution is still unvalidated, and custom backends registered with a function factory must now register as classes. No new issues were submitted.
 
 Source: [vllm-project/vime](https://github.com/vllm-project/vime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-11-19T23:04:40Z through 2026-11-26T23:04:40Z. Issue states reflect collection time.
+Window (UTC): 2026-11-26T23:07:30Z through 2026-12-03T23:07:30Z. Issue states reflect collection time.
 
 ## Key Changes
 
-No commits already merged into main have commit timestamps within the last 7 day(s).
-
 ### 🔴 High Priority
 
-None
+- Add accelerator backend hooks for Ray scheduling, env, Megatron startup and weight transfer by *meihanc* [467a93e](https://github.com/vllm-project/vime/commit/467a93ea7a2dbe34d4aab5e41bd33b47cec89ce5)
+
+    Adds extension points to the accelerator registry. They cover Ray resources and placement, child-process environments, device UUIDs, a new `megatron_lifecycle` module (`before_import` and `after_args`), and **weight sync** transport factories. The module is called from the **Megatron** init path, `actor.py`, `tools/convert_hf_to_torch_dist.py`, **vLLM** engine setup, and the Ray actor and placement group code. Default GPU behavior is meant to be preserved and the hooks do nothing by default. The description says GPU execution is still to be validated, so users on **CUDA** or **ROCm** should check **Ray** scheduling, colocated environments, and train-to-rollout weight updates after upgrading. Custom backends registered with a function factory now raise a `TypeError` if they are queried before runtime selection. They must register as classes. No **ROCm**-specific code appears in the diff.
 
 ### 🟡 Medium Priority
 
@@ -29,11 +29,11 @@ None
 No issues were submitted in this window.
 
 ## Stats
-- **Total Commits**: 0
-- **Analyzed Commits**: 0
-- **Active Contributors**: 0
-- **Files Changed**: 0
-- **Training-Specific Commits**: 0 (0% of total)
+- **Total Commits**: 1
+- **Analyzed Commits**: 1
+- **Active Contributors**: 1
+- **Files Changed**: 17
+- **Training-Specific Commits**: 1 (100% of total)
 - **New Issues**: 0 (0 open, 0 closed at collection time)
 
 ---
