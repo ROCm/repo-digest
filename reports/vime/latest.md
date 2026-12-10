@@ -1,20 +1,20 @@
-# vime Weekly Digest - 2026-12-03
+# vime Weekly Digest - 2026-12-10
 
 ## Summary
-One change was merged this week. It adds pluggable accelerator backend hooks to **Ray** scheduling, child-process environments, **Megatron** startup, and train-to-rollout **weight sync**. The hooks do nothing by default, but GPU execution is still unvalidated, and custom backends registered with a function factory must now register as classes. No new issues were submitted.
+This week one large commit landed on `main`. It adds an experimental Ascend NPU backend with a pinned Docker image, NPU run scripts, Buildkite NPU pipelines, and a `deepscaler` reward fix for non-thinking responses. The commit message says NPU hardware validation is still pending. Users also opened two reward-model bug reports that are not yet verified: `rm_type: gpqa` reportedly picks the wrong answer letter (#620), and `boxed_math`/`boxed_deepscaler` reportedly score every sample 0 (#622). If confirmed, both would add noise to RL reward signals.
 
 Source: [vllm-project/vime](https://github.com/vllm-project/vime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-11-26T23:07:30Z through 2026-12-03T23:07:30Z. Issue states reflect collection time.
+Window (UTC): 2026-12-03T23:05:30Z through 2026-12-10T23:05:30Z. Issue states reflect collection time.
 
 ## Key Changes
 
 ### 🔴 High Priority
 
-- Add accelerator backend hooks for Ray scheduling, env, Megatron startup and weight transfer by *meihanc* [467a93e](https://github.com/vllm-project/vime/commit/467a93ea7a2dbe34d4aab5e41bd33b47cec89ce5)
+- Add Ascend NPU backend, runtime integration, Docker image recipe and CI pipelines by *meihanc* [f624df3](https://github.com/vllm-project/vime/commit/f624df3f437c92fffa99ec072a20e088e687f476)
 
-    Adds extension points to the accelerator registry. They cover Ray resources and placement, child-process environments, device UUIDs, a new `megatron_lifecycle` module (`before_import` and `after_args`), and **weight sync** transport factories. The module is called from the **Megatron** init path, `actor.py`, `tools/convert_hf_to_torch_dist.py`, **vLLM** engine setup, and the Ray actor and placement group code. Default GPU behavior is meant to be preserved and the hooks do nothing by default. The description says GPU execution is still to be validated, so users on **CUDA** or **ROCm** should check **Ray** scheduling, colocated environments, and train-to-rollout weight updates after upgrading. Custom backends registered with a function factory now raise a `TypeError` if they are queried before runtime selection. They must register as classes. No **ROCm**-specific code appears in the diff.
+    Adds an Ascend NPU accelerator backend (`vime/utils/accelerator/npu.py`, `vime_plugins/ascend/*`) through the shared accelerator hooks. It covers device environment, **Megatron** lifecycle, attention patching, and **weight sync**/transfer. It also adds a pinned `docker/Dockerfile.npu` with patched **vLLM**, vLLM Ascend, **Megatron**, TransformerEngineNPU, and TMS. Other additions are NPU run scripts and examples (Qwen3-4B, Qwen3-30B-A3B, GLM4.7-30B-A3B, fully async, multi-agent, tau-bench), English/Chinese NPU guides, and Buildkite NPU smoke and image-build pipelines for A3 and A5. The commit also fixes `vime/rollout/rm_hub/deepscaler.py` for non-thinking responses and moves the H100 GPU CI jobs to an isolated pool with an `emptyDir` HF cache. The commit message says no NPU hardware validation or training run was done, so treat NPU support as experimental. **ROCm**/**AMD** impact: none expected. GPU/AMD users should only check that accelerator selection is unchanged.
 
 ### 🟡 Medium Priority
 
@@ -26,15 +26,22 @@ None
 
 ## Newly Submitted Issues
 
-No issues were submitted in this window.
+**Reward-model correctness reports (user-reported, not yet verified):**
+
+- [#620](https://github.com/vllm-project/vime/issues/620) (open): `_extract_letter_from_response` in `vime/rollout/rm_hub/gpqa.py` reportedly reads the wrong option letter. One cause is that `re.IGNORECASE` also matches the first letter of a lowercase word (e.g. "The answer is clearly B." is read as `C`). The other is that the first `option`/`choice` match wins, so an option the reply only discusses can be scored instead of its final answer. The reporter says this adds reward noise in both directions for RL with `rm_type: gpqa` and under-reports GPQA accuracy in eval. The same code is reportedly tracked upstream in THUDM/slime#2491. The reporter plans to open a PR with a fix.
+- [#622](https://github.com/vllm-project/vime/issues/622) (open): `async_rm` strips the response down to its last `\boxed{}` content before calling the grader. The `math` and `deepscaler` graders then look for `\boxed{}` again, so `boxed_math` and `boxed_deepscaler` reportedly score every sample 0, which leaves no learning signal. `boxed_f1` and `boxed_gpqa` are reported as unaffected. The reproduction was run on `main` @ `f624df3`, after this week's `deepscaler.py` change. The reporter plans to open a PR with a fix.
+
+**Feature requests:**
+
+- [#627](https://github.com/vllm-project/vime/issues/627) (open): Requests support for the Qwen3.8-Flash-Next hybrid architecture (**GDN** linear attention, hyper-connections, progressive layer embedding, query sparse attention, 512-expert top-10 MoE). The request covers a new model plugin, HF↔Megatron checkpoint converters, model config scripts (full and 4-/12-layer trimmed variants), Ascend NPU patches and CI smoke tests, and an NPU SFT example. The issue says these checkpoints cannot currently be loaded, trained, or rolled out in vime.
 
 ## Stats
 - **Total Commits**: 1
 - **Analyzed Commits**: 1
 - **Active Contributors**: 1
-- **Files Changed**: 17
-- **Training-Specific Commits**: 1 (100% of total)
-- **New Issues**: 0 (0 open, 0 closed at collection time)
+- **Files Changed**: 44
+- **Training-Specific Commits**: 0 (0% of total)
+- **New Issues**: 3 (3 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
