@@ -1,42 +1,81 @@
-# slime Weekly Digest - 2026-12-03
+# slime Weekly Digest - 2026-12-10
 
 ## Summary
-The only merged change this week rebuilds the **ROCm** Docker image on rocm/primus:v26.5 with **SGLang** v0.5.21 and **Megatron**-LM dev for AMD MI300/MI325. Existing ROCm images and workflows need to be rebuilt or migrated. Three new user-reported issues describe possible training-correctness problems: silently wrong **CUDA** cuDNN attention gradients in the nightly image ([#2568](https://github.com/THUDM/slime/issues/2568)), `--output-logit-dtype` being ignored by the Megatron model providers ([#2582](https://github.com/THUDM/slime/issues/2582)), and an on-policy **distillation** slicing bug ([#2587](https://github.com/THUDM/slime/issues/2587)). Maintainers have not confirmed any of them.
+Two training-correctness fixes landed this week. Built-in **TIS**/IcePop functions no longer change `pg_loss` and gradients when only `--get-mismatch-metrics` is set. The **Megatron** teacher server (**distillation**) no longer returns another request's log-probs after a **Ray** worker retry. Among newly submitted issues (reported, not confirmed or fixed), the most serious concerns are rollout log-prob errors under the documented reproducibility setup (FlashInfer 0.6.18), stale L3 HiCache KV blocks surviving **weight sync**, and a 38-item control-plane/lifecycle audit.
 
 Source: [THUDM/slime](https://github.com/THUDM/slime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-11-26T23:07:23Z through 2026-12-03T23:07:23Z. Issue states reflect collection time.
+Window (UTC): 2026-12-03T23:05:10Z through 2026-12-10T23:05:10Z. Issue states reflect collection time.
 
 ## Key Changes
 
 ### 🔴 High Priority
 
-- Rebuild the **ROCm** Docker image on rocm/primus:v26.5 with **SGLang** v0.5.21 and **Megatron**-LM dev for MI300/MI325 by *Wang, Jun (AMD)* [e3b669f](https://github.com/THUDM/slime/commit/e3b669fd1919b12e9c30749cbb11becfd6a271ce)
+- Keep `--get-mismatch-metrics` metrics-only for built-in **TIS** functions (`vanilla_tis_function`, `icepop_function`) by *Junda Su* [7df01ea](https://github.com/THUDM/slime/commit/7df01ea056d34e0e04fbb43a575bff7608d8bc11)
 
-    Replaces the old ROCm 6.3.4 `docker/Dockerfile.rocm` with one that matches the CUDA baseline. It pins **SGLang** v0.5.21 and **Megatron** commit ae76c60e, and uses the sgl-router fork wheel. Torch, triton, aiter, flash-attn and Transformer Engine come from the base image, and sgl-kernel and torch_memory_saver are built for HIP. The English and Chinese AMD tutorials and `scripts/run-qwen3-4B-amd.sh` are updated to match. **ROCm/AMD impact:** MI300/MI325 (gfx942) users get a ROCm 7.15 build path in line with the CUDA stack. The old amd_patch, vLLM and ROCm 6.3.4 setup is dropped, so existing ROCm images and workflows must be rebuilt or migrated.
+    Fixes a policy-loss bug in the **Megatron** backend. Before this fix, `pg_loss` was multiplied by the TIS weights whenever `--get-mismatch-metrics` was set, even without `--use-tis`. That silently changed the loss and gradients, including in `use_rollout_logprobs` runs. The weights are now applied only with `--use-tis`, and the `tis`, `tis_clipfrac` and `tis_abs` metrics are still reported. **Runs that enabled mismatch metrics only for monitoring will see different training dynamics after upgrading.**
+
+- Fix `megatron_server` returning the wrong request's log-probs after a **Ray** worker retry by *Junda Su* [238f6a2](https://github.com/THUDM/slime/commit/238f6a2fc8d6cdf7b2636f47b8d5e0eed9e816cb)
+
+    Fixes log-probability correctness in the Megatron teacher server (**distillation** path). `SampleManager` now tracks in-flight batches by `batch_id` and tags each loop with an attempt id, so it no longer matches results by arrival order. Calls from a dead loop are rejected and late results are dropped. Requests orphaned by a restart now raise `RuntimeError` instead of silently returning wrong data, so callers of `get_result` should be ready to handle it.
 
 ### 🟡 Medium Priority
 
-None
+**Megatron teacher server robustness (distillation / weight sync).** Together with 238f6a2 above, these commits harden `megatron_server.py`:
+
+- Fix Megatron teacher server startup crash by adding `SampleManager.register_training_actors` by *Junda Su* [d3be5dc](https://github.com/THUDM/slime/commit/d3be5dc13c74503ac3e46262fb01fdc8ece0fb18)
+
+    `RayTrainGroup` registers every rollout manager, but the teacher server's `SampleManager` lacked this method, so startup crashed. The method now returns `update_weight_start_version` (default 0). This unblocks **distillation** setups and keeps **weight sync** versioning consistent with `RayTrainGroup._disk_weight_version`.
+
+- Shield `megatron_server` disk weight updates from client disconnects by *Junda Su* [1b7af29](https://github.com/THUDM/slime/commit/1b7af295dcabbb56fc0fa451183517aac6826192)
+
+    `update_weights_from_disk` now runs behind `asyncio.shield`. A client disconnect no longer cancels a **Megatron** **checkpoint** load partway through, and it no longer leaves the server stuck returning 503. The commit also fixes an `UnboundLocalError` on the cancellation path. Cancelled updates now report "update_from_disk cancelled" with status 503.
+
+**Rollout and HTTP resilience:**
+
+- Retire colocated **SGLang** engines whose **Ray** actor died, and keep the **rollout** health monitor running, by *Junda Su* [8361143](https://github.com/THUDM/slime/commit/83611437cca3de3acfd05e44c3a0d00c77224b7c)
+
+    `ActorDiedError` during shutdown is now treated as a confirmed exit, and engine slots are always cleared after `ray.kill`, so `recover()` can refill them. The `RolloutHealthMonitor` thread survives failed retires. An unconfirmed server exit is raised at the next boundary check, so the GPU handoff to training still stops safely. Colocated runs with health checks enabled should see fewer stalls and fewer monitor-thread deaths after an engine crash.
+
+- Stop retrying HTTP 4xx client errors (except 408/429) in `_post` by *morluto (repoprompt)* [8ec3d9e](https://github.com/THUDM/slime/commit/8ec3d9edd9d19ac08e989770dad502f9e3d4db89)
+
+    `slime.utils.http_utils._post` now fails immediately on 400/404/422 and similar errors. Before this change, it retried up to 60 times. 408, 429 and 5xx responses are still retried. Malformed or rejected **rollout**/**SGLang** requests now surface errors quickly instead of stalling.
 
 ### 🟢 Low Priority
 
-None
+None. Each commit above also adds CPU-only tests that are wired into PR CI.
 
 ## Newly Submitted Issues
 
-- [#2568](https://github.com/THUDM/slime/issues/2568) (open): The reporter says that in the `slimerl/slime:nightly-dev-20261027a-cu130` image, Transformer Engine 2.18 loads the apt-held system cuDNN 9.14 rather than PyTorch's pip cuDNN 9.20. With cuDNN 9.14, TE FusedAttention backward gives wrong gradients for packed sequences (THD) at head_dim 256 on Hopper (H800). dQ/dK/dV are about 20% off, and dK is about 6x off with GQA. No error is raised. The reported impact is silently wrong attention gradients when training head_dim-256 models such as Qwen3.5 with **Megatron**'s default `--attention-backend auto` or `fused`. The reported workaround is `--attention-backend flash`, which the repo's Qwen3.5 scripts already use. The reporter also says that pointing TE at cuDNN 9.28 fixes it.
-- [#2582](https://github.com/THUDM/slime/issues/2582) (open): The reporter says that slime's **Megatron** model providers (`model_provider.py` and the Qwen3.5-VL, GLM5-Next, Nemotron-H and Nemotron-H-VL plugins) do not forward `args.logit_dtype`, so Megatron-Core 0.20's `--output-logit-dtype fp32` is silently ignored. According to the report, logits are still rounded to bf16 in the LM head GEMM and then upcast. Users pay the memory cost of FP32 logits without getting FP32 precision. The reported RL impact is log-prob jumps near BF16 rounding boundaries that inflate `low_var_kl` KL loss, `ppo_kl` and `pg_clipfrac` by up to about two orders of magnitude.
-- [#2587](https://github.com/THUDM/slime/issues/2587) (open): The reporter says that in `slime/rollout/on_policy_distillation.py`, `post_process_rewards` uses `t_log_prob[-response_length:]`. When `response_length == 0` (for example, an aborted or empty completion), this keeps all of the prompt's teacher log-probs instead of returning an empty tensor. The reported impact is an on-policy **distillation** tensor-size-mismatch `RuntimeError` in the Megatron loss, or silent broadcasting for very short prompts.
+**Correctness concerns (reported, not verified by maintainers):**
+
+- [#2609](https://github.com/THUDM/slime/issues/2609) (open): The reporter says the documented reproducibility setup (`--sglang-attention-backend flashinfer` on `slimerl/slime:latest`, SGLang 0.5.21 / FlashInfer 0.6.18) zeroes some attention rows on Qwen2.5. According to the report, an upstream FlashInfer bug causes **rollout** log-probs to be off by up to 12.8 nats and raises the rollout-vs-train mismatch KL in **GRPO** about 18x. Suggested fixes: move to SGLang ≥ 0.5.22 or FlashInfer ≥ 0.7.0, or use `fa3` on H100 in the meantime.
+- [#2625](https://github.com/THUDM/slime/issues/2625) (open): `SGLangEngine.flush_cache()` reportedly clears only L1/L2 cache, not the L3 HiCache storage backend. If so, rollouts after a **weight sync** could reuse stale KV blocks computed under old weights, which would corrupt rollout log-probs and **R3** routing data for users who enable hierarchical cache with a storage backend. The reporter says a fix PR is coming.
+
+**Health monitoring / lifecycle:**
+
+- [#2599](https://github.com/THUDM/slime/issues/2599) (closed), [#2601](https://github.com/THUDM/slime/issues/2601) (open): Duplicate reports. In long-running jobs, a health check scheduled during an earlier paused **rollout** cycle reportedly fires after the engine resumes. It then returns `503 Service Unavailable` on `/health_generate`, and later requests fail with disconnects on some engines. The failure is intermittent, and no environment details were given.
+- [#2612](https://github.com/THUDM/slime/issues/2612) (open): `AsyncRolloutWorker.close()` in fully-async rollout reportedly always uses a hard-coded 35 s join and ignores `--rollout-cleanup-timeout`. Shutdown can then fail with `TimeoutError` even when cleanup would finish within the configured budget. A CPU timeout check reproduces it; the end-to-end GPU fix is not verified.
+- [#2605](https://github.com/THUDM/slime/issues/2605) (open): Tracking issue from an external audit listing 38 reproduced control-plane and lifecycle bugs (v0.4.0 → `main`). They fall into three areas: (1) weight sync, offload rollback, and checkpoint persistence (15); (2) distributed process groups, placement, and configuration (10); (3) rollout server, `ServingCluster`, and async lifecycle (13). Examples include a skipped `sleep()` rollback on exceptions under `--offload-train`, stateless-Adam checkpoint resume problems, and a `--ref-update-interval` reference model that isn't checkpointed. The authors ask maintainers how to split the work into issues and PRs.
+
+**Configuration transparency:**
+
+- [#2620](https://github.com/THUDM/slime/issues/2620) (open): The `--moe-token-dispatcher-type allgather` → `alltoall` rewrite in **Megatron** `validate_args()` reportedly runs even on dense models and is logged only at info level. The args dump then silently differs from the CLI. A fix is proposed in PR #2584.
+- [#2621](https://github.com/THUDM/slime/issues/2621) (open): In-process **SGLang** engines reportedly override explicitly passed server args without warning. In one example, `--sglang-max-total-tokens 65536` became 262144. The issue proposes a warning for overridden explicit args (PR #2585).
+
+**Performance requests (pipeline parallelism):**
+
+- [#2627](https://github.com/THUDM/slime/issues/2627) (open): Proposes skipping loading and CP-slicing of score-centering and top-p replay tensors on non-last PP stages. This would save `(PP-1)/PP` of the related host RAM and storage I/O with identical numerics.
+- [#2628](https://github.com/THUDM/slime/issues/2628) (open): Proposes slicing **R3** `rollout_routed_experts` to the local PP/VPP `layer_ids`. This would cut pinned host memory and copy volume by `(PP-1)/PP` per rank (for example, 4x at PP=4) for MoE routing replay.
 
 ## Stats
-- **Total Commits**: 1
-- **Analyzed Commits**: 1
-- **Active Contributors**: 1
-- **Files Changed**: 4
-- **Training-Specific Commits**: 0 (0% of total)
-- **New Issues**: 3 (3 open, 0 closed at collection time)
+- **Total Commits**: 6
+- **Analyzed Commits**: 6
+- **Active Contributors**: 2
+- **Files Changed**: 14 unique files (24 file changes across commits; +940 / −81 lines)
+- **Training-Specific Commits**: 4 (66.7% of total)
+- **New Issues**: 10 (9 open, 1 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
