@@ -1,20 +1,32 @@
-# vime Weekly Digest - 2026-12-10
+# vime Weekly Digest - 2026-12-17
 
 ## Summary
-This week one large commit landed on `main`. It adds an experimental Ascend NPU backend with a pinned Docker image, NPU run scripts, Buildkite NPU pipelines, and a `deepscaler` reward fix for non-thinking responses. The commit message says NPU hardware validation is still pending. Users also opened two reward-model bug reports that are not yet verified: `rm_type: gpqa` reportedly picks the wrong answer letter (#620), and `boxed_math`/`boxed_deepscaler` reportedly score every sample 0 (#622). If confirmed, both would add noise to RL reward signals.
+A mirror sync fixes how the TIS/ICEPOP policy loss is weighted. The loss now changes only when `--use-tis` is set, so runs that used only `--get-mismatch-metrics` will train differently. The same sync makes the **Megatron** teacher server and **vLLM** engine shutdown more robust and adds a **ROCm** 7.15 recipe. Separate commits add fused-TP **GDN** for Qwen3.5/3.6 and native Qwen3-VL training on Ascend NPU. One new RFC issue (#637, open) proposes online DFlash2 draft training for NPU.
 
 Source: [vllm-project/vime](https://github.com/vllm-project/vime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-12-03T23:05:30Z through 2026-12-10T23:05:30Z. Issue states reflect collection time.
+Window (UTC): 2026-12-10T23:04:32Z through 2026-12-17T23:04:32Z. Issue states reflect collection time.
 
 ## Key Changes
 
 ### 🔴 High Priority
 
-- Add Ascend NPU backend, runtime integration, Docker image recipe and CI pipelines by *meihanc* [f624df3](https://github.com/vllm-project/vime/commit/f624df3f437c92fffa99ec072a20e088e687f476)
+- [Sync] Fix TIS loss weighting and make the Megatron teacher server and vLLM engine shutdown more robust by *aoshen02 (Inferact)* [6a5aa38](https://github.com/vllm-project/vime/commit/6a5aa38867d18d5f968415c31597d2bf04f0a02d)
 
-    Adds an Ascend NPU accelerator backend (`vime/utils/accelerator/npu.py`, `vime_plugins/ascend/*`) through the shared accelerator hooks. It covers device environment, **Megatron** lifecycle, attention patching, and **weight sync**/transfer. It also adds a pinned `docker/Dockerfile.npu` with patched **vLLM**, vLLM Ascend, **Megatron**, TransformerEngineNPU, and TMS. Other additions are NPU run scripts and examples (Qwen3-4B, Qwen3-30B-A3B, GLM4.7-30B-A3B, fully async, multi-agent, tau-bench), English/Chinese NPU guides, and Buildkite NPU smoke and image-build pipelines for A3 and A5. The commit also fixes `vime/rollout/rm_hub/deepscaler.py` for non-thinking responses and moves the H100 GPU CI jobs to an isolated pool with an `emptyDir` HF cache. The commit message says no NPU hardware validation or training run was done, so treat NPU support as experimental. **ROCm**/**AMD** impact: none expected. GPU/AMD users should only check that accelerator selection is unchanged.
+    **Policy-loss change:** `vanilla_tis_function` and `icepop_function` now apply TIS/ICEPOP weights to `pg_loss` only when `--use-tis` is set. Before this, setting `--get-mismatch-metrics` alone also changed the loss, so check your flags before upgrading. The **Megatron** teacher server (`megatron_server.py`) now tracks batches by ID and tags each loop with an attempt ID. A **Ray** retry can no longer attach **log-probs** to the wrong request or leave requests hanging. Stale results are dropped, and `update_from_disk` keeps running if the client disconnects. One failed **vLLM** engine retire no longer stops the others, and colocated shutdown now tolerates dead actors.
+
+- [Sync] Add a ROCm 7.15 Docker recipe for AMD gfx942/gfx950, plus new CI suites by *aoshen02 (Inferact)* [6a5aa38](https://github.com/vllm-project/vime/commit/6a5aa38867d18d5f968415c31597d2bf04f0a02d)
+
+    **ROCm/AMD:** adds `docker/Dockerfile.rocm7.15`, based on `rocm/primus:v26.5`, alongside the existing `Dockerfile.rocm`, which is unchanged. It pins vLLM and Megatron commits, applies a set of patches and updates the AMD tutorial in English and Chinese. The sync also registers five CPU test modules in CI and adds an opt-in `agent-e2e` Buildkite suite.
+
+- Add fused-TP GDN for Qwen3.5/3.6 with Ascend kernel support by *meihanc* [a29de73](https://github.com/vllm-project/vime/commit/a29de73749b3f3a9da521b4db0789c7b73c5b735)
+
+    Adds an opt-in `--qwen-gdn-implementation fused_tp` option that splits **GDN** projections, convolution weights and attention heads across TP ranks. The checkpoint conversion tools support it, and there are new Qwen3.5/3.6/3.8 **Ascend** NPU launch scripts and smoke tests. The default (`replicated` + `fla`) is unchanged. Before adopting `fused_tp`, check the `--clear-memory-per-step` and sequence-parallel requirements. The commit message says on-device numerical validation is still pending.
+
+- Add native Qwen3-VL training on Ascend NPU, with a multimodal ordering fix by *meihanc* [ffae41e](https://github.com/vllm-project/vime/commit/ffae41e22b494407563e1d2da9ab84370b86b054)
+
+    `megatron_utils/data.py` now keeps image and audio tensors in per-sample order when batching, which fixes a multimodal training correctness bug. The commit adds a native **Megatron** Qwen3-VL provider and HF loader, which require THD packed sequences and do not support **MTP**. It also adds Geo3K **GRPO** launchers for single-turn and multi-turn runs, and changes NPU CI to resolve images by digest. The author reports that full NPU end-to-end validation was limited.
 
 ### 🟡 Medium Priority
 
@@ -26,22 +38,15 @@ None
 
 ## Newly Submitted Issues
 
-**Reward-model correctness reports (user-reported, not yet verified):**
-
-- [#620](https://github.com/vllm-project/vime/issues/620) (open): `_extract_letter_from_response` in `vime/rollout/rm_hub/gpqa.py` reportedly reads the wrong option letter. One cause is that `re.IGNORECASE` also matches the first letter of a lowercase word (e.g. "The answer is clearly B." is read as `C`). The other is that the first `option`/`choice` match wins, so an option the reply only discusses can be scored instead of its final answer. The reporter says this adds reward noise in both directions for RL with `rm_type: gpqa` and under-reports GPQA accuracy in eval. The same code is reportedly tracked upstream in THUDM/slime#2491. The reporter plans to open a PR with a fix.
-- [#622](https://github.com/vllm-project/vime/issues/622) (open): `async_rm` strips the response down to its last `\boxed{}` content before calling the grader. The `math` and `deepscaler` graders then look for `\boxed{}` again, so `boxed_math` and `boxed_deepscaler` reportedly score every sample 0, which leaves no learning signal. `boxed_f1` and `boxed_gpqa` are reported as unaffected. The reproduction was run on `main` @ `f624df3`, after this week's `deepscaler.py` change. The reporter plans to open a PR with a fix.
-
-**Feature requests:**
-
-- [#627](https://github.com/vllm-project/vime/issues/627) (open): Requests support for the Qwen3.8-Flash-Next hybrid architecture (**GDN** linear attention, hyper-connections, progressive layer embedding, query sparse attention, 512-expert top-10 MoE). The request covers a new model plugin, HF↔Megatron checkpoint converters, model config scripts (full and 4-/12-layer trimmed variants), Ascend NPU patches and CI smoke tests, and an NPU SFT example. The issue says these checkpoints cannot currently be loaded, trained, or rolled out in vime.
+- [#637](https://github.com/vllm-project/vime/issues/637) (open): RFC proposing online training of an external DFlash2 draft model on NPU, as a third algorithm next to EAGLE3 and DSpark. It would add `--draft-algorithm dflash2` and reuse the existing pipeline for collecting, training and publishing draft weights. When weights are published, the shared target embedding and LM head would be left out so the target model's weights are not overwritten. The author says it should not merge until serving performance is validated. This is a proposal only; no matching code is in `main`.
 
 ## Stats
-- **Total Commits**: 1
-- **Analyzed Commits**: 1
-- **Active Contributors**: 1
-- **Files Changed**: 44
-- **Training-Specific Commits**: 0 (0% of total)
-- **New Issues**: 3 (3 open, 0 closed at collection time)
+- **Total Commits**: 3
+- **Analyzed Commits**: 3
+- **Active Contributors**: 2
+- **Files Changed**: 56
+- **Training-Specific Commits**: 3 (100% of total)
+- **New Issues**: 1 (1 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
