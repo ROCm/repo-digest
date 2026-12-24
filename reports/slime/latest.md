@@ -1,16 +1,14 @@
-# slime Weekly Digest - 2026-12-17
+# slime Weekly Digest - 2026-12-24
 
 ## Summary
-No commits merged into `main` have commit timestamps in this window; the latest commit on `main` is from 2026-12-04. Two new bugs were reported. One says the multi-turn agent `TrajectoryManager` can mask a shared assistant response out of the **training** loss, depending only on the order sibling branches are recorded in (reported with a reproduction, not yet a confirmed regression). The other says the bundled Ascend NPU patch no longer applies to Slime v0.2.2.
+This week one commit was merged: an opt-in `--rollout-ignore-eos` flag that makes **SGLang** **rollout** generate up to the maximum response length, for fixed-length throughput benchmarking. Three new bug reports describe silent problems in training and rollout correctness. Users report that **FP8** rollout **weight sync** sends BF16 data for some models or fails on MiniMax-M2.x checkpoints (#2666). They also report that `/pull_weights` can keep serving an earlier run's weights when a host-local checkpoint dir is reused (#2667), and that the `qwen3_5` SFT loss mask can pick text from user messages (#2729). All three are unconfirmed reports and remain open.
 
 Source: [THUDM/slime](https://github.com/THUDM/slime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-12-10T23:11:37Z through 2026-12-17T23:11:37Z. Issue states reflect collection time.
+Window (UTC): 2026-12-17T23:04:51Z through 2026-12-24T23:04:51Z. Issue states reflect collection time.
 
 ## Key Changes
-
-No commits already merged into main have commit timestamps within the last 7 day(s).
 
 ### 🔴 High Priority
 
@@ -18,7 +16,9 @@ None
 
 ### 🟡 Medium Priority
 
-None
+- Add `--rollout-ignore-eos` option so SGLang rollout generates up to max response length by *Junting Lv* [7acc881](https://github.com/THUDM/slime/commit/7acc88139631af1678dddb2abf7430c29135d26e)
+
+    Adds an opt-in flag (default `False`) that `GenerateState` passes to the **SGLang** sampling params as `ignore_eos`. Every **rollout** then runs to `rollout-max-response-len`, which is useful for **performance** and throughput benchmarking. It is not meant for normal training. Default behavior is unchanged, and unit tests cover it.
 
 ### 🟢 Low Priority
 
@@ -26,16 +26,17 @@ None
 
 ## Newly Submitted Issues
 
-- [#2652](https://github.com/THUDM/slime/issues/2652) (open): **Agent trajectory loss-mask bug (reported).** When the first sibling branch needs REALIGN and a later sibling cleanly extends the original prefix, `TrajectoryManager` in `slime/agent/trajectory.py` can silently drop a shared assistant response from the loss. The outcome depends only on the order siblings are inserted. The reporter's CPU-only repro on `main` (8ec3d9e) shows the shared response is trained 2 times in order B→C and 4 times in order C→B, with no exception. In a constructed replay using real Qwen3-4B outputs, B→C trained only 209 of 320 token occurrences, while C→B trained all 320. The reporter traces this to `_split_chain_into_builders` and says the related REALIGN work (#2338 / #2360) does not fix it. If confirmed, multi-turn **agent** RL training could quietly under-train on shared turns.
-- [#2631](https://github.com/THUDM/slime/issues/2631) (open): **Ascend NPU patch out of date (reported).** `docker/npu_patch/README.md` targets Slime v0.2.2, but `git apply docker/npu_patch/slime.patch` on the `v0.2.2` tag reportedly rejects 4 hunks because their context no longer matches. Examples are the `train.py` logging import path and drift in `update_weight_utils.py` / `megatron_utils`. Users following the documented NPU install steps can't apply the patch as written.
+- [#2666](https://github.com/THUDM/slime/issues/2666) (open): The reporter says the **FP8** rollout **weight sync** in `quantize_params_fp8` fails in three ways. (A) MiniMax-M2.x checkpoints with `"fmt": "float8_e4m3fn"` hit an assertion at the first `update_weights`, so `scripts/run-minimax-m2.sh` fails. (B) Qwen3.5-VL wrapper parameters (`language_model.` prefix) are sent to **SGLang** as BF16 with no error. (C) Native-GDN Qwen3.5 and Qwen3-Next `in_proj_qkvz` projections are also sent as BF16 with no error. In cases B and C, rollouts run on corrupted weights: reported train/rollout logprob diffs are 3.37 and 0.965, against about 0.12 and 0.014 with the fix. The reporter reproduced this on H100 and links a fix PR (not merged in this window).
+- [#2667](https://github.com/THUDM/slime/issues/2667) (open): The reporter says that when `--update-weight-local-checkpoint-dir` is reused across jobs or resumes, the `/pull_weights` receiver in the SGLang patch skips updates if the target version is below the stored marker. The engine then keeps serving an earlier run's weights while reporting the new version, with no error. This affects full-mode disk sync with a local dir and delta sync with a new disk dir. The reported logprob diff is 1.99, against 0.015 with a fresh dir. The suggested fix is to reseed when the marker is past the target.
+- [#2729](https://github.com/THUDM/slime/issues/2729) (open): The reporter says the `qwen3_5` multi-turn SFT loss mask searches for literal assistant delimiters. If a user message contains such a delimiter, the mask can train on that user text and leave out the real assistant answer. A CPU repro with a synthetic tokenizer is provided.
 
 ## Stats
-- **Total Commits**: 0
-- **Analyzed Commits**: 0
-- **Active Contributors**: 0
-- **Files Changed**: 0
+- **Total Commits**: 1
+- **Analyzed Commits**: 1
+- **Active Contributors**: 1
+- **Files Changed**: 4
 - **Training-Specific Commits**: 0 (0% of total)
-- **New Issues**: 2 (2 open, 0 closed at collection time)
+- **New Issues**: 3 (3 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
