@@ -84,7 +84,7 @@ focus areas below, but include all newly submitted issues in the coverage.
 - `uv.lock`
 
 ## Keywords
-PPO, GRPO, REINFORCE, RLOO, DAPO, GDPO, GSPO, SAPO, CISPO, DPO, SFT, reward model, distillation, off-policy, async, rollout, rollout correction, importance sampling, multi-turn, agent, agent loop, trajectory, NeMo Gym, advantage, KL, entropy, AutoModel, Megatron, FSDP, vLLM, SGLang, TensorRT-LLM, Ray, SingleController, LoRA, MoE, FP8, NVFP4, weight synchronization, refit, checkpoint, fault tolerance, performance, regression, CUDA, NCCL, ROCm, AMD
+PPO, GRPO, REINFORCE, RLOO, DAPO, GDPO, GSPO, SAPO, CISPO, DPO, MPO, SFT, reward model, distillation, on-policy distillation, cross-tokenizer distillation, off-policy, async, rollout, rollout correction, importance sampling, router replay, R3, multi-turn, agent, agent loop, trajectory, NeMo Gym, SWE, sandbox, advantage, KL, entropy, length penalty, AutoModel, Megatron, Megatron Bridge, FSDP, DTensor, tensor parallelism, pipeline parallelism, context parallelism, expert parallelism, sequence packing, dynamic batching, vLLM, SGLang, TensorRT-LLM, Dynamo, speculative decoding, EAGLE3, DFlash, DSpark, PD disaggregation, KV cache, Ray, SingleController, colocated, streaming, LoRA, MoE, VLM, multimodal, FP8, MXFP8, NVFP4, ModelOpt, quantization-aware training, weight synchronization, refit, NCCL reshard, sparse delta refit, checkpoint engine, NIXL, data plane, offload, token capture, checkpoint, rollout checkpointing, prefix recovery, fault tolerance, performance
 
 ## Emphasis
 Explain what changed and what a NeMo-RL user needs to know before upgrading:
