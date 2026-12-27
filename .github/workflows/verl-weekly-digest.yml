@@ -1,16 +1,14 @@
-name: Weekly verl Digest
+name: NeMo-RL pre-merge generation validation
+run-name: NeMo-RL generation validation for 91f7e31
 
 on:
-  schedule:
-    - cron: '0 23 * * 4'  # Thursdays at 23:00 UTC / Fridays at 07:00 China Standard Time
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Serialize generation and publication, including manual runs.
 concurrency:
-  group: verl-weekly-digest
+  group: nemo-rl-generation-validation
   cancel-in-progress: false
 
 jobs:
@@ -19,43 +17,14 @@ jobs:
     with:
       # Analyze changes already merged into the target's main branch only.
       # The reusable workflow checks out main; open PRs are not analyzed.
-      repository: verl-project/verl
-      checkout_path: verl
-      config: .claude/projects/verl.md
+      repository: NVIDIA-NeMo/RL
+      checkout_path: nemo-rl
+      config: .claude/projects/nemo-rl.md
       days: 7
-      artifact_name: verl-digest
+      artifact_name: nemo-rl-digest
       timeout_minutes: 60
     secrets:
       ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
       LLM_GATEWAY_KEY: ${{ secrets.LLM_GATEWAY_KEY }}
       USER_NTID: ${{ secrets.USER_NTID }}
 
-  publish:
-    name: Publish browser-readable report
-    needs: digest
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout publishing script
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: automation
-          persist-credentials: false
-
-      # A separate, clean checkout keeps branch switching away from the script
-      # and the downloaded artifact. Only this job receives a write token.
-      - name: Checkout report repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          path: published
-
-      - name: Download this run's digest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: verl-digest
-          path: downloaded
-
-      - name: Publish latest and dated reports
-        run: bash automation/scripts/publish-digest.sh downloaded published verl
