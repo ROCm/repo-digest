@@ -40,11 +40,16 @@ focus areas below, but include all newly submitted issues in the coverage.
 
 ## Focus Areas
 
+Focus areas guide prioritization, not commit inclusion. Determine priority by
+user impact; matching a path or keyword alone does not make a change High or Medium.
+
 **Training and RL Algorithms** (highest priority):
 - `nemo_rl/algorithms/*`
 - `nemo_rl/models/policy/*`
 - `nemo_rl/models/value/*`
 - `nemo_rl/config/*`
+- `examples/configs/*`
+- `examples/run_*.py`
 
 **Training Backends, Models, and Precision**:
 - `nemo_rl/models/automodel/*`
@@ -52,17 +57,17 @@ focus areas below, but include all newly submitted issues in the coverage.
 - `nemo_rl/models/huggingface/*`
 - `nemo_rl/modelopt/*`
 
-**Generation, Rollout, and Agent Workflows**:
+**Generation, Rollout Recovery, and Agent Workflows**:
 - `nemo_rl/models/generation/*`
 - `nemo_rl/environments/*`
-- `nemo_rl/experience/*`
+- `nemo_rl/experience/*` (rollout checkpointing and prefix recovery)
 - `nemo_rl/evals/*`
 - `examples/nemo_gym/*`
 - `examples/swe_bench/*`
 
-**Distributed Execution, Weight Synchronization, and Checkpoints**:
+**Distributed Execution, Weight Synchronization, Data Plane, and Checkpoints**:
 - `nemo_rl/distributed/*`
-- `nemo_rl/data_plane/*`
+- `nemo_rl/data_plane/*` (NIXL data plane and SSD offload)
 - `nemo_rl/weight_sync/*`
 - `nemo_rl/utils/*`
 - `nemo_rl/telemetry/*`
@@ -70,21 +75,15 @@ focus areas below, but include all newly submitted issues in the coverage.
 **Data, Deployment, Examples, and Compatibility**:
 - `nemo_rl/data/*`
 - `docker/*`
-- `infra/*`
-- `scripts/*`
 - `examples/*`
-- `docs/*`
-- `fern/*`
-- `tests/*`
-- `tools/*`
-- `research/*`
-- `.github/*`
 - `3rdparty/*`
 - `pyproject.toml`
 - `uv.lock`
+- `ray.sub`
+- `default_runtime_env.yaml`
 
 ## Keywords
-PPO, GRPO, REINFORCE, RLOO, DAPO, GDPO, GSPO, SAPO, CISPO, DPO, MPO, SFT, reward model, distillation, on-policy distillation, cross-tokenizer distillation, off-policy, async, rollout, rollout correction, importance sampling, router replay, R3, multi-turn, agent, agent loop, trajectory, NeMo Gym, SWE, sandbox, advantage, KL, entropy, length penalty, AutoModel, Megatron, Megatron Bridge, FSDP, DTensor, tensor parallelism, pipeline parallelism, context parallelism, expert parallelism, sequence packing, dynamic batching, vLLM, SGLang, TensorRT-LLM, Dynamo, speculative decoding, EAGLE3, DFlash, DSpark, PD disaggregation, KV cache, Ray, SingleController, colocated, streaming, LoRA, MoE, VLM, multimodal, FP8, MXFP8, NVFP4, ModelOpt, quantization-aware training, weight synchronization, refit, NCCL reshard, sparse delta refit, checkpoint engine, NIXL, data plane, offload, token capture, checkpoint, rollout checkpointing, prefix recovery, fault tolerance, performance
+PPO, GRPO, REINFORCE, RLOO, DAPO, GDPO, GSPO, SAPO, CISPO, DPO, MPO, SFT, reward model, distillation, on-policy distillation, cross-tokenizer distillation, off-policy, async, rollout, rollout correction, importance sampling, router replay, R3, multi-turn, agent, agent loop, trajectory, NeMo Gym, SWE, sandbox, advantage, KL, entropy, length penalty, AutoModel, Megatron, Megatron Bridge, FSDP, DTensor, tensor parallelism, pipeline parallelism, context parallelism, expert parallelism, sequence packing, dynamic batching, vLLM, SGLang, TensorRT-LLM, Dynamo, speculative decoding, EAGLE3, DFlash, DSpark, PD disaggregation, KV cache, Ray, SingleController, colocated, streaming, LoRA, MoE, VLM, multimodal, FP8, MXFP8, NVFP4, ModelOpt, quantization-aware training, weight synchronization, refit, NCCL reshard, sparse delta refit, checkpoint engine, NIXL, data plane, offload, token capture, checkpoint, rollout checkpointing, prefix recovery, fault tolerance, performance, memory, OOM, regression, Docker, uv, dependency, CUDA, NCCL, ROCm, AMD
 
 ## Emphasis
 Explain what changed and what a NeMo-RL user needs to know before upgrading:
@@ -109,7 +108,7 @@ priority headings used by the agents.
 ## Priority Rules
 - 🔴 **High**: Breaking APIs/configuration, training correctness regressions or fixes, major algorithm/backend features, substantial performance or memory changes, incompatible checkpoints or dependencies.
 - 🟡 **Medium**: Other functional fixes, backend compatibility improvements, distributed execution changes, and refactors that affect user workflows.
-- 🟢 **Low**: Documentation, tests, formatting, and minor cleanups without runtime impact.
+- 🟢 **Low**: CI, tests, documentation-only updates, contributor tooling, formatting, and minor cleanups without runtime impact. Changes limited to CI, tests, or documentation remain Low even when their paths or keywords match a focus area.
 
 ## Digest Template
 

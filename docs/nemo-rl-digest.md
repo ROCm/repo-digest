@@ -8,9 +8,13 @@ A [local preview for 2026-12-27](examples/nemo-rl-weekly-digest-2026-12-27.md)
 shows the report format and coverage. This example was generated with Codex;
 the scheduled workflow uses the same Claude generator as verl.
 
-Coverage prioritizes RL algorithms and training correctness, AutoModel/Megatron
-backends and precision, generation and agent rollouts, distributed execution,
-weight synchronization, checkpoints, and upgrade compatibility. Dependency
+Coverage prioritizes RL algorithms and training correctness, including recipe
+configs and training entry points, AutoModel/Megatron backends and precision,
+generation and agent rollouts, distributed execution, data plane and SSD offload,
+weight synchronization, rollout recovery, checkpoints, and upgrade compatibility.
+Launch and runtime defaults (`ray.sub` and `default_runtime_env.yaml`) are included.
+Focus areas guide priority rather than filtering commits; changes limited to CI,
+tests, or documentation are Low priority. Dependency
 changes are reported when they land in this repository; separate NeMo, Gym,
 AutoModel, and inference-backend repositories are not independently monitored.
 
