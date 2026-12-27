@@ -3,6 +3,8 @@
 Automated summaries of changes to any open source repository using Claude Code. Generate weekly, monthly, or custom-frequency digests with AI-powered analysis.
 
 Weekly project reports can be read directly in GitHub. See the [project guides](docs/) for schedules, setup, and browser URLs.
+The [Weekly NeMo-RL Digest guide](docs/nemo-rl-digest.md) covers NVIDIA-NeMo/RL
+and uses the same Friday 07:00 China Standard Time schedule as verl.
 
 ## Features
 
@@ -165,6 +167,9 @@ Generated digests are uploaded as GitHub Actions artifacts. Use the included scr
 
 # Most recent verl weekly digest (also published for browser reading)
 ./scripts/download-artifacts.sh -a verl-digest verl-weekly-digest.yml
+
+# Most recent NeMo-RL weekly digest (also published for browser reading)
+./scripts/download-artifacts.sh -a nemo-rl-digest nemo-rl-weekly-digest.yml
 ```
 
 Run `./scripts/download-artifacts.sh -h` for full usage and available workflows.
