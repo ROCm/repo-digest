@@ -1,64 +1,54 @@
-# vime Weekly Digest - 2026-12-24
+# vime Weekly Digest - 2026-12-31
 
 ## Summary
-This week vime added online external draft-model training (EAGLE3 and DSpark) to the RL loop. It also added sparse delta **weight sync** over NCCL/HCCL, a startup checker that verifies the first train-to-rollout weight update, and an opt-in fixed-token trace replay mode for **vLLM** **rollout** **determinism** checks. Users should rebuild their CUDA and NPU images, because the new dependencies and vLLM patches are baked in. No new issues were submitted in this window.
+No high-priority changes landed this week. The main user-facing changes are a migration to vLLM's native `/weight_checker` for the initial **weight sync** check (external engines must drop the custom `--worker-cls` checker classes) and a reworked pure-Python PyPI wheel that moves dependencies into a `vime[deps]` extra and launches training via `python3 -m train`. A newly submitted, still-open issue (#654) proposes avoiding full FP32 **Megatron** `output_layer` logits when `--log-probs-chunk-size > 0`. The issue reports large memory savings, but nothing has been merged for it.
 
 Source: [vllm-project/vime](https://github.com/vllm-project/vime), branch: `main`.
 Coverage: commits already merged into `main`, with commit timestamps in the last 7 day(s). Open and unmerged PRs are excluded.
 Issues: newly submitted issues in the same window, including open and closed issues. Reported concerns and requests are not shipped changes.
-Window (UTC): 2026-12-17T23:04:08Z through 2026-12-24T23:04:08Z. Issue states reflect collection time.
+Window (UTC): 2026-12-24T23:03:27Z through 2026-12-31T23:03:27Z. Issue states reflect collection time.
 
 ## Key Changes
 
 ### 🔴 High Priority
 
-- Unify online external draft training (EAGLE3 and DSpark) across CUDA and Ascend in the RL loop by *HaoPang823* [f7a41bd](https://github.com/vllm-project/vime/commit/f7a41bdd46a4203337725cd21b691ed15a65afc5)
-
-    Adds a new `vime/speculative_training` package. It is wired into `train.py`, the Megatron actor, the `update_weight` paths, `vime/ray/actor_group.py` and `vime/utils/arguments.py`. Draft models now train online alongside the target and are published to vLLM through **weight sync**. **Checkpoint** resume keeps target-owned weights and LM-head ownership. The **speculative decoding** config is now validated after the final CLI/YAML resolution. The CUDA and NPU Docker images now install `speculators==0.9.0` and `hs-connectors==0.9.0`. The vLLM DFlash/DSpark patches fix graph replay reading freed memory after layerwise weight updates, which had silently collapsed acceptance to about 1.0. `VIME_FP32_MASTER` is removed. **Rebuild images when upgrading.** The diff has no ROCm impact. Related scripts and docs are in [af8899a](https://github.com/vllm-project/vime/commit/af8899a2c4ee571f7daa7584d65d18701e1ca5d7) below.
-
-- Add sparse delta actor weight sync over NCCL (CUDA/ROCm GPU) and HCCL (Ascend NPU) by *wangx700 (Huawei)* [19b4808](https://github.com/vllm-project/vime/commit/19b4808f379443b07c719bf8ba3b25c0b4f7b30a)
-
-    Adds `--update-weight-transport sparse` with `--update-weight-mode delta`. The first update sends a full seed, and later updates send only the changed coordinates. The legacy `sparse_nccl`/`sparse_hccl` names are normalized to `sparse`. It requires non-colocated, unquantized rollout weights, inference PP=1, no EPLB, and a vLLM build with the sparse NCCL engine. Draft/**MTP** weights are not supported. A `weight_transfer_config` in `--vllm-config` that doesn't match the accelerator now fails at startup. **ROCm**: the docs claim GPU support, but CI covers only CUDA and Ascend.
-
-- Verify the initial train-to-rollout weight update on CUDA and Ascend via `--check-weight-update-equal` by *Davida1999* [1a63109](https://github.com/vllm-project/vime/commit/1a63109d27d18b6fff1b15561aa709be36f102f2)
-
-    At startup, vime compares per-rank SHA-256 digests of the vLLM weights before and after the first full Megatron→vLLM update. A mismatch or timeout fails startup. The new `--weight-checker-timeout` flag defaults to 300s. External **vLLM** engines need `VLLM_SERVER_DEV_MODE=1`, `--enable-scale-out` and a checker `--worker-cls`. The **checkpoint**-recovery/offload startup order changes: KV cache is restored only after the comparison passes. New CUDA and Ascend CI suites are included.
-
-- Add fixed-token trace replay (`metadata.trace_replay`) to the default and streaming vLLM rollout by *YuhanBai* [4c6f183](https://github.com/vllm-project/vime/commit/4c6f1832213988e8901f4ae57a6a438450b885d2)
-
-    The opt-in `--vllm-enable-trace-replay` flag replays recorded prompt/decode token IDs and checks the returned tokens and logprobs, for **determinism** diagnostics. It requires text-only input, no partial **rollout**, no score centering and no **speculative decoding**. A completed replay is recorded as `TRUNCATED`, so it counts toward the truncation ratio. HTTP 400 errors now include the engine's message. External engines need Model Runner V2 and `--enable-trace-replay`.
+None
 
 ### 🟡 Medium Priority
 
-- Enable **vLLM** PD **disaggregation** on Ascend NPU with accelerator-specific KV connectors by *pansiling* [804d70f](https://github.com/vllm-project/vime/commit/804d70ff693ad42ac1ce209fe2ad4d34ba018604)
+- Use vLLM's native `/weight_checker` checksum/reset/compare for the initial weight sync check, removing custom checker workers by *Davida1999* [46fc632](https://github.com/vllm-project/vime/commit/46fc63233350d8696f0e769c0f1b2b5d3cb25cd0)
 
-    NPU workers now use `MooncakePullConnector` with an explicit `kv_port`, and the NPU PD router defaults to **NIXL**. GPU workers keep `MooncakeConnector`. A vllm-ascend patch fixes an engine that never reported idle, which blocked the colocated **weight sync** in `/sleep`. CUDA/GPU behavior is unchanged.
+    The `--check-weight-update-equal` debug path no longer needs `CudaWeightCheckerWorker`, `AscendWeightCheckerWorker`, or worker-identity metadata. vime now checks that all **vLLM** ranks are covered and saves each engine's baseline. After the first full **weight sync**, the same engine runs the comparison natively. **Configuration migration:** external engines must drop `--worker-cls` for the checker classes and use a vLLM backend that supports the native `checksum`, `reset` and `compare` actions. They must also keep `VLLM_SERVER_DEV_MODE=1` and `--enable-scale-out` set, and keep the same workers running through the check. The diff has no ROCm/AMD-specific changes.
 
-- Add Qwen3-4B external draft training scripts (CUDA and Ascend NPU) and EAGLE3/DSpark docs by *HaoPang823* [af8899a](https://github.com/vllm-project/vime/commit/af8899a2c4ee571f7daa7584d65d18701e1ca5d7)
+- Add a PyPI wheel build script and rework `setup.py` to ship a pure-Python `py3-none-any` wheel by *pansiling* [231abf6](https://github.com/vllm-project/vime/commit/231abf6db23d3471f34801110c0d28e98725e364)
 
-    Adds ready-to-run **GRPO** scripts that train EAGLE3/DSpark drafts online with `--enable-external-draft-training`. The EN/ZH docs now include a table of the `--draft-ttt-length` and `--draft-dspark-*` parameters. Docs and scripts only; there is no runtime code change.
+    The wheel now includes `train.py`, `scripts/models/*.sh` and `tools`. It leaves out the optional `int4_qat` package, so the **INT4** kernels are not in the PyPI wheel. `install_requires` is now empty and the dependencies have moved to the `deps` extra, so use `pip install vime[deps]` to get the **CUDA** dependency set. `command_utils.py` now launches training with `python3 -m train` and finds the `tools/` scripts through `repo_base_dir`. This launch change also applies to the AMD path. There are no training or rollout logic changes.
+
+- Declare the Apache-2.0 license in package metadata and require setuptools >= 77.0.3 by *pansiling* [a8dfad5](https://github.com/vllm-project/vime/commit/a8dfad5fda3d17cb1f960adb4610ccdb2336bf15)
+
+    Wheels and sdists now carry the SPDX `license_expression` Apache-2.0. The minimum setuptools version for builds rises from 49.4.0 to 77.0.3. Build environments and CI images with an older setuptools must upgrade before building from source. There is no runtime or **ROCm** impact.
+
+- Add a `--rollout-ignore-eos` flag that ignores EOS during vLLM rollout for performance testing by *aoshen02 (Inferact)* [e8ed463](https://github.com/vllm-project/vime/commit/e8ed463118d54ce163f67f0ad8a5017b81c43356)
+
+    This opt-in flag (default False) is passed to the vLLM sampling params as `ignore_eos`, so **rollout** responses run to `--rollout-max-response-len` for **performance** benchmarking. Default behavior is unchanged. Do not enable it in real training runs, because it distorts rewards and log-probabilities.
 
 ### 🟢 Low Priority
 
-- Refresh CUDA requirements and Python patches in CI before GPU tests by *meihanc* [13f8c1a](https://github.com/vllm-project/vime/commit/13f8c1a90919b7b8140b29de1e5dcf0c68153f09)
+- Document vime v0.4.0 GPU and NPU image tags in the English and Chinese guides by *pansiling* [10f6be9](https://github.com/vllm-project/vime/commit/10f6be9d5d4a6080b5e25714114f176427d804ec)
 
-    GPU test steps now install changed requirements and replay changed **vLLM**/**Megatron** patches on top of the baked image. The step fails if the image no longer matches and asks for a matching `VIME_CI_IMAGE`. CI-only change.
-
-- Add governance and contributor docs (EN/ZH), plus a contributor-roster collection tool and link checks by *meihanc* [e7dfe36](https://github.com/vllm-project/vime/commit/e7dfe3606f74d267a0b95936078a9cbd4fd23069)
-
-    Adds Governance and Contributors pages and `tools/collect_contributors.py`. `CONTRIBUTING.md` now states that `main` supports GPU and Ascend NPU, and that device-specific code belongs behind `vime/utils/accelerator/` or `vime_plugins/ascend/`. Docs only, with no runtime impact.
+    This is a docs-only change. The quick start now lists the pinned `vllm/vime:v0.4.0` image separately from `vllm/vime:latest` and pairs each with a matching `VIME_REF` (`v0.4.0` or `main`). The NPU tutorial lists the Ascend Atlas A2/A3/A5 tags (`v0.4.0-a*` and `main-a*`). For a reproducible setup, pin both the image and the source revision.
 
 ## Newly Submitted Issues
 
-No issues were submitted in this window.
+- [#654](https://github.com/vllm-project/vime/issues/654) (open): Feature request about **Megatron** training memory. The reporter says `--log-probs-chunk-size` only chunks the cross-entropy/softmax step *after* the last-stage `output_layer` has already built full `[1, T, V_local]` FP32 logits for the whole packed microbatch. That costs a lot of memory in long-context and multi-turn agentic RL, where only a small response span contributes to the loss. The issue cites about 37 GiB of transient memory for a 128K recipe on H20. It proposes a scoped LM-head deferral that computes only the response rows and runs a chunked vocab-parallel log-prob/entropy pass. The fallback would keep full logits when MTP, DSpark, **FP8**, score centering, or a critic head is enabled. The issue claims a 39x memory reduction and a 14x forward+backward speedup. These figures are the reporter's and have not been verified. Nothing has been merged for this yet.
 
 ## Stats
-- **Total Commits**: 8
-- **Analyzed Commits**: 8
-- **Active Contributors**: 6
-- **Files Changed**: 127
-- **Training-Specific Commits**: 3 (37.5% of total)
-- **New Issues**: 0 (0 open, 0 closed at collection time)
+- **Total Commits**: 5
+- **Analyzed Commits**: 5
+- **Active Contributors**: 3
+- **Files Changed**: 31
+- **Training-Specific Commits**: 0 (0% of total)
+- **New Issues**: 1 (1 open, 0 closed at collection time)
 
 ---
 *Generated by [Claude Code](https://claude.ai/code). Verify key conclusions against the linked commits and issues.*
